@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xác minh tài khoản EHub</title>
+  </head>
+  <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0F172A;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #F8FAFC; padding: 32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 520px; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);">
+            <tr>
+              <td style="padding: 24px 32px; border-bottom: 1px solid #F1F5F9; background-color: #FFFFFF;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td>
+                      <span style="display: inline-block; background-color: #2563EB; color: #FFFFFF; font-weight: 800; font-size: 14px; padding: 6px 10px; border-radius: 8px; letter-spacing: 0.02em;">EHub</span>
+                      <span style="font-size: 13px; color: #64748B; margin-left: 8px; font-weight: 500;">Nền tảng Học tập &amp; Thi trực tuyến</span>
+                    </td>
+                    <td align="right">
+                      <span style="display: inline-block; background-color: #F1F5F9; color: #334155; font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px;">
+                        Xác minh tài khoản
+                      </span>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding: 28px 32px 12px 32px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td style="font-size: 22px; font-weight: 700; color: #0F172A; line-height: 1.3; padding-bottom: 12px;">
+                      Xác minh tài khoản EHub của bạn
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="font-size: 15px; line-height: 1.6; color: #475569; padding-bottom: 18px;">
+                      Chào mừng bạn đến với EHub! Hãy nhập mã xác nhận bên dưới trên màn hình đăng ký để xác thực địa chỉ email (<strong style="color: #0F172A;">{{ .Email }}</strong>) và kích hoạt tài khoản.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding: 8px 0 20px 0;">
+                      <div style="background-color: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 14px; padding: 20px 16px; text-align: center;">
+                        <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #1D4ED8; margin-bottom: 10px;">
+                          Mã xác nhận
+                        </div>
+                        <div style="font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 34px; font-weight: 800; letter-spacing: 10px; color: #0F172A; line-height: 1.2; padding-left: 10px;">
+                          {{ .Token }}
+                        </div>
+                        <div style="font-size: 12px; color: #475569; margin-top: 10px;">
+                          Mã có hiệu lực trong 1 giờ và chỉ sử dụng được một lần.
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="font-size: 13px; line-height: 1.6; color: #64748B; border-top: 1px solid #F1F5F9; padding-top: 18px;">
+                      Nếu bạn không tạo tài khoản trên EHub, bạn có thể bỏ qua email này.
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding: 16px 32px 24px 32px; font-size: 12px; color: #94A3B8; text-align: center;">
+                Email được gửi tự động từ hệ thống xác thực EHub. Vui lòng không chia sẻ mã xác nhận cho bất kỳ ai.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
