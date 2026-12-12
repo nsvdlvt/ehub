@@ -31,10 +31,6 @@ export async function updateSessionAndGuardRoutes(request: NextRequest) {
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
   const pathname = request.nextUrl.pathname;
   const isTeacherRoute = pathname.startsWith(TEACHER_PREFIX);
   const isStudentRoute = pathname.startsWith(STUDENT_PREFIX);
@@ -45,29 +41,40 @@ export async function updateSessionAndGuardRoutes(request: NextRequest) {
     isTeacherRoute || isStudentRoute || isOnboardingRoute || isProfileRoute || isNotificationsRoute;
   const isAuthPage = AUTH_PATHS.some((p) => pathname.startsWith(p));
 
-  if (!user && isProtectedRoute) {
+  // Skip auth/DB round-trips for public assets, landing, and API routes (APIs enforce their own auth)
+  if (!isProtectedRoute && !isAuthPage) {
+    return supabaseResponse;
+  }
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const userId = user?.id;
+
+  if (!userId && isProtectedRoute) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = "/login";
     redirectUrl.searchParams.set("redirectTo", pathname);
     return NextResponse.redirect(redirectUrl);
   }
 
-  if (!user) {
+  if (!userId) {
     return supabaseResponse;
   }
 
-  // Fetch profile & roles for authenticated user
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("school_id, onboarding_completed")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  const { data: roleRows } = await supabase
-    .from("user_roles")
-    .select("role")
-    .eq("user_id", user.id)
-    .eq("is_active", true);
+  // Fetch profile & roles in parallel for authenticated user
+  const [{ data: profile }, { data: roleRows }] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("school_id, onboarding_completed")
+      .eq("id", userId)
+      .maybeSingle(),
+    supabase
+      .from("user_roles")
+      .select("role")
+      .eq("user_id", userId)
+      .eq("is_active", true),
+  ]);
 
   const roles = (roleRows ?? []).map((r) => r.role as AppRole);
   const isOnboarded = Boolean(profile?.onboarding_completed && profile?.school_id && roles.length > 0);

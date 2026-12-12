@@ -22,17 +22,18 @@ export const getCurrentUserContext = cache(
       return null;
     }
 
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", user.id)
-      .maybeSingle<Profile>();
-
-    const { data: roleRows } = await supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", user.id)
-      .eq("is_active", true);
+    const [{ data: profile }, { data: roleRows }] = await Promise.all([
+      supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", user.id)
+        .maybeSingle<Profile>(),
+      supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", user.id)
+        .eq("is_active", true),
+    ]);
 
     let school: Pick<School, "id" | "name" | "slug" | "code" | "timezone"> | null = null;
     if (profile?.school_id) {

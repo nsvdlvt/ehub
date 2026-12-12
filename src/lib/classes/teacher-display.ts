@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ClassTeacherDisplay } from "@/components/shared/class-teacher-context";
 
@@ -5,7 +6,9 @@ import type { ClassTeacherDisplay } from "@/components/shared/class-teacher-cont
  * Resolves homeroom/primary teacher name & avatar URL safely for both teachers and active students
  * via the RLS-scoped SECURITY DEFINER RPC `get_class_members_directory`.
  */
-export async function loadClassTeacherDisplay(classId: string): Promise<ClassTeacherDisplay> {
+export const loadClassTeacherDisplay = cache(async function loadClassTeacherDisplay(
+  classId: string
+): Promise<ClassTeacherDisplay> {
   try {
     const supabase = await createSupabaseServerClient();
     const { data, error } = await supabase.rpc("get_class_members_directory", {
@@ -30,4 +33,4 @@ export async function loadClassTeacherDisplay(classId: string): Promise<ClassTea
   } catch {
     return { teacherName: null, teacherAvatarUrl: null };
   }
-}
+});

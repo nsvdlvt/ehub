@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import { canAccessClass } from "@/lib/permissions/rbac";
 import { isUuid } from "@/lib/classes/code";
@@ -6,7 +7,7 @@ import type { ClassSidebarContext } from "@/lib/navigation/nav-items";
 import { loadClassTeacherDisplay } from "@/lib/classes/teacher-display";
 import type { AuthenticatedUserContext } from "@/types/database";
 
-export async function resolveClassByParam(
+export const resolveClassByParam = cache(async function resolveClassByParam(
   schoolId: string,
   classIdOrCode: string
 ) {
@@ -26,7 +27,7 @@ export async function resolveClassByParam(
     : await baseQuery.ilike("code", normalized).limit(1).maybeSingle();
 
   return data;
-}
+});
 
 export interface LoadedClassMeta {
   id: string;
@@ -44,7 +45,7 @@ export interface LoadedClassMeta {
   sidebar: ClassSidebarContext;
 }
 
-export async function loadTeacherClassMeta(
+export const loadTeacherClassMeta = cache(async function loadTeacherClassMeta(
   user: AuthenticatedUserContext,
   classIdOrCode: string
 ): Promise<{
@@ -54,32 +55,40 @@ export async function loadTeacherClassMeta(
   const schoolId = user.schoolId;
   if (!schoolId) notFound();
 
-  const cls = await resolveClassByParam(schoolId, classIdOrCode);
-  if (!cls || !(await canAccessClass(user, cls.id))) {
+  const [cls, hasAccess] = await Promise.all([
+    resolveClassByParam(schoolId, classIdOrCode),
+    canAccessClass(user, classIdOrCode),
+  ]);
+  if (!cls || !hasAccess) {
     notFound();
   }
 
   const classId = cls.id;
   const supabase = await createSupabaseServerClient();
 
-  const [{ data: teacherLinks }, { data: classAssignments }, { count: annCount }] =
-    await Promise.all([
-      supabase
-        .from("teacher_classes")
-        .select("subject:subjects(name)")
-        .eq("class_id", classId)
-        .eq("school_id", schoolId),
-      supabase
-        .from("assignments")
-        .select("id")
-        .eq("class_id", classId)
-        .eq("school_id", schoolId),
-      supabase
-        .from("class_announcements")
-        .select("id", { count: "exact", head: true })
-        .eq("class_id", classId)
-        .eq("school_id", schoolId),
-    ]);
+  const [
+    { data: teacherLinks },
+    { data: classAssignments },
+    { count: annCount },
+    teacherDisplay,
+  ] = await Promise.all([
+    supabase
+      .from("teacher_classes")
+      .select("subject:subjects(name)")
+      .eq("class_id", classId)
+      .eq("school_id", schoolId),
+    supabase
+      .from("assignments")
+      .select("id")
+      .eq("class_id", classId)
+      .eq("school_id", schoolId),
+    supabase
+      .from("class_announcements")
+      .select("id", { count: "exact", head: true })
+      .eq("class_id", classId)
+      .eq("school_id", schoolId),
+    loadClassTeacherDisplay(cls.id),
+  ]);
 
   const sy = Array.isArray(cls.school_year) ? cls.school_year[0] : cls.school_year;
   const gr = Array.isArray(cls.grade) ? cls.grade[0] : cls.grade;
@@ -129,7 +138,7 @@ export async function loadTeacherClassMeta(
         code: cls.code,
         subjectLabel,
         schoolYearLabel,
-        ...(await loadClassTeacherDisplay(cls.id)),
+        ...teacherDisplay,
         backHref: "/teacher/classes",
       },
     },
@@ -138,9 +147,9 @@ export async function loadTeacherClassMeta(
       announcements: annCount ?? 0,
     },
   };
-}
+});
 
-export async function loadStudentClassMeta(
+export const loadStudentClassMeta = cache(async function loadStudentClassMeta(
   user: AuthenticatedUserContext,
   classIdOrCode: string
 ): Promise<{
@@ -153,8 +162,11 @@ export async function loadStudentClassMeta(
   const schoolId = user.schoolId;
   if (!schoolId) notFound();
 
-  const cls = await resolveClassByParam(schoolId, classIdOrCode);
-  if (!cls || !(await canAccessClass(user, cls.id))) {
+  const [cls, hasAccess] = await Promise.all([
+    resolveClassByParam(schoolId, classIdOrCode),
+    canAccessClass(user, classIdOrCode),
+  ]);
+  if (!cls || !hasAccess) {
     notFound();
   }
 
@@ -187,8 +199,18 @@ export async function loadStudentClassMeta(
 
   const sy = Array.isArray(cls.school_year) ? cls.school_year[0] : cls.school_year;
   const gr = Array.isArray(cls.grade) ? cls.grade[0] : cls.grade;
-  const dirTeachers = ((directory as { teachers?: Array<{ subject_name?: string | null }> } | null)
-    ?.teachers ?? []) as Array<{ subject_name?: string | null }>;
+  const dirTeachers = ((
+    directory as {
+      teachers?: Array<{
+        subject_name?: string | null;
+        full_name?: string | null;
+        avatar_url?: string | null;
+        is_homeroom?: boolean;
+      }>;
+    } | null
+  )?.teachers ?? []);
+
+  const primaryTeacher = dirTeachers.find((t) => t.is_homeroom) ?? dirTeachers[0];
 
   const subjectNames = Array.from(
     new Set(
@@ -235,7 +257,8 @@ export async function loadStudentClassMeta(
         code: cls.code,
         subjectLabel,
         schoolYearLabel,
-        ...(await loadClassTeacherDisplay(cls.id)),
+        teacherName: primaryTeacher?.full_name ?? null,
+        teacherAvatarUrl: primaryTeacher?.avatar_url ?? null,
         backHref: "/student/classes",
       },
     },
@@ -244,4 +267,4 @@ export async function loadStudentClassMeta(
       unreadAnnouncements: annCount ?? 0,
     },
   };
-}
+});

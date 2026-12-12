@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { getCurrentUserContext } from "@/lib/auth/session";
 import { isUuid } from "@/lib/classes/code";
@@ -51,50 +52,78 @@ export async function requireStudentUser(): Promise<AuthenticatedUserContext> {
   return user;
 }
 
+const canAccessClassCached = cache(
+  async (
+    userId: string,
+    schoolId: string,
+    isAdmin: boolean,
+    isTeacher: boolean,
+    isStudent: boolean,
+    classIdOrCode: string
+  ): Promise<boolean> => {
+    const supabase = await createSupabaseServerClient();
+    const normalized = decodeURIComponent(classIdOrCode).trim();
+
+    const baseQuery = supabase
+      .from("classes")
+      .select("id, school_id, created_by")
+      .eq("school_id", schoolId);
+
+    const { data: cls } = isUuid(normalized)
+      ? await baseQuery.eq("id", normalized).maybeSingle()
+      : await baseQuery.ilike("code", normalized).limit(1).maybeSingle();
+
+    if (!cls) return false;
+    if (isAdmin || cls.created_by === userId) return true;
+
+    const checks: Promise<boolean>[] = [];
+    if (isTeacher) {
+      checks.push(
+        Promise.resolve(
+          supabase
+            .from("teacher_classes")
+            .select("id")
+            .eq("class_id", cls.id)
+            .eq("teacher_id", userId)
+            .eq("school_id", schoolId)
+            .maybeSingle()
+        ).then(({ data }) => Boolean(data))
+      );
+    }
+    if (isStudent) {
+      checks.push(
+        Promise.resolve(
+          supabase
+            .from("class_members")
+            .select("id")
+            .eq("class_id", cls.id)
+            .eq("student_id", userId)
+            .eq("school_id", schoolId)
+            .eq("status", "active")
+            .maybeSingle()
+        ).then(({ data }) => Boolean(data))
+      );
+    }
+
+    if (checks.length === 0) return false;
+    const results = await Promise.all(checks);
+    return results.some(Boolean);
+  }
+);
+
 export async function canAccessClass(
   user: AuthenticatedUserContext,
   classIdOrCode: string
 ): Promise<boolean> {
   if (!user.schoolId || !classIdOrCode.trim()) return false;
-  const supabase = await createSupabaseServerClient();
-  const normalized = decodeURIComponent(classIdOrCode).trim();
-
-  const baseQuery = supabase
-    .from("classes")
-    .select("id, school_id, created_by")
-    .eq("school_id", user.schoolId);
-
-  const { data: cls } = isUuid(normalized)
-    ? await baseQuery.eq("id", normalized).maybeSingle()
-    : await baseQuery.ilike("code", normalized).limit(1).maybeSingle();
-
-  if (!cls) return false;
-  if (isSchoolAdmin(user) || cls.created_by === user.id) return true;
-
-  if (hasRole(user, "teacher")) {
-    const { data: tc } = await supabase
-      .from("teacher_classes")
-      .select("id")
-      .eq("class_id", cls.id)
-      .eq("teacher_id", user.id)
-      .eq("school_id", user.schoolId)
-      .maybeSingle();
-    if (tc) return true;
-  }
-
-  if (hasRole(user, "student")) {
-    const { data: cm } = await supabase
-      .from("class_members")
-      .select("id")
-      .eq("class_id", cls.id)
-      .eq("student_id", user.id)
-      .eq("school_id", user.schoolId)
-      .eq("status", "active")
-      .maybeSingle();
-    if (cm) return true;
-  }
-
-  return false;
+  return canAccessClassCached(
+    user.id,
+    user.schoolId,
+    isSchoolAdmin(user),
+    hasRole(user, "teacher"),
+    hasRole(user, "student"),
+    classIdOrCode.trim()
+  );
 }
 
 export async function canManageExam(
