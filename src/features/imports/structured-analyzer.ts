@@ -1,10 +1,10 @@
+import { summarizeExtractionValidation } from "@/features/imports/extraction-validation";
 import type { PassageType, RichTextDoc } from "@/types/database";
 import type {
   DocumentImageAsset,
   DocumentOutlineNode,
   DocumentRunStyle,
   ExtractionTemplateConfig,
-  ExtractionValidationSummary,
   ImportSettingsInput,
   NormalizedDocumentBlock,
   ParsedReadingGroup,
@@ -22,7 +22,7 @@ function uid(prefix: string): string {
     : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function buildRichTextFromBlocks(blocks: NormalizedDocumentBlock[]): {
+function buildRichTextFromBlocks(blocks: NormalizedDocumentBlock[], preserveLists = false): {
   doc: RichTextDoc;
   text: string;
   images: DocumentImageAsset[];
@@ -31,7 +31,10 @@ function buildRichTextFromBlocks(blocks: NormalizedDocumentBlock[]): {
   const textParts: string[] = [];
   const images: DocumentImageAsset[] = [];
 
+  let listId: string | undefined;
+  let listItems: Array<Record<string, unknown>> = [];
   for (const b of blocks) {
+    if (!b.isListItem || b.kind === "table") listId = undefined;
     if (b.kind === "table" && b.tableRows && b.tableRows.length > 0) {
       content.push({
         type: "table",
@@ -49,6 +52,10 @@ function buildRichTextFromBlocks(blocks: NormalizedDocumentBlock[]): {
         })),
       });
       textParts.push(b.tableRows.map((r) => r.join(" | ")).join("\n"));
+      for (const img of b.images) {
+        images.push(img);
+        content.push({ type: "image", attrs: { src: img.dataUrl, alt: img.fileName } });
+      }
       continue;
     }
 
@@ -73,7 +80,18 @@ function buildRichTextFromBlocks(blocks: NormalizedDocumentBlock[]): {
     }
 
     if (pInline.length > 0) {
-      content.push({ type: "paragraph", content: pInline });
+      const paragraph = { type: "paragraph", content: pInline };
+      if (preserveLists && b.isListItem) {
+        const id = b.listId ?? "";
+        if (listId !== id) {
+          listId = id;
+          listItems = [];
+          content.push({ type: b.listType ?? "bulletList", content: listItems });
+        }
+        listItems.push({ type: "listItem", content: [paragraph] });
+      } else {
+        content.push(paragraph);
+      }
       textParts.push(b.rawText);
     }
 
@@ -110,79 +128,67 @@ function makeSimpleDoc(text: string): RichTextDoc {
   };
 }
 
-function sliceRunsPrefix(runs: DocumentRunStyle[], charCount: number): DocumentRunStyle[] {
-  if (charCount <= 0) return runs;
-  const out: DocumentRunStyle[] = [];
-  let remaining = charCount;
-  for (const r of runs) {
-    if (remaining <= 0) {
-      out.push(r);
-    } else if (r.text.length <= remaining) {
-      remaining -= r.text.length;
-    } else {
-      out.push({ ...r, text: r.text.slice(remaining).trimStart() });
-      remaining = 0;
-    }
-  }
-  return out;
+function sliceRuns(runs: DocumentRunStyle[], start: number, end = Infinity): DocumentRunStyle[] {
+  let offset = 0;
+  return runs.flatMap((run) => {
+    const from = Math.max(0, start - offset);
+    const to = Math.min(run.text.length, end - offset);
+    offset += run.text.length;
+    return to > from ? [{ ...run, text: run.text.slice(from, to) }] : [];
+  });
 }
 
-function detectRunsFormattingSignal(runs: DocumentRunStyle[]): {
-  isHighlighted: boolean;
-  isColored: boolean;
-  isBoldAndUnderlined: boolean;
-  reason: string | null;
-} {
-  let isHighlighted = false;
-  let isColored = false;
-  let boldCount = 0;
-  let underlineCount = 0;
-  let totalChars = 0;
-
-  for (const r of runs) {
-    const len = r.text.trim().length;
-    if (len === 0) continue;
-    totalChars += len;
-    if (r.highlight) isHighlighted = true;
-    if (r.colorHex) isColored = true;
-    if (r.bold) boldCount += len;
-    if (r.underline) underlineCount += len;
-  }
-
-  const isBoldAndUnderlined =
-    totalChars > 0 && underlineCount / totalChars >= 0.4 && boldCount / totalChars >= 0.4;
-
-  const reason = isColored
-    ? "color_highlight"
-    : isHighlighted
-      ? "background_highlight"
-      : isBoldAndUnderlined
-        ? "bold_underline"
-        : null;
-
-  return { isHighlighted, isColored, isBoldAndUnderlined, reason };
+function sourceRuns(
+  block: NormalizedDocumentBlock,
+  start: number,
+  end?: number
+): DocumentRunStyle[] {
+  return sliceRuns(block.runs, block.rawText.length - block.rawText.trimStart().length + start,
+    end === undefined ? undefined : block.rawText.length - block.rawText.trimStart().length + end);
 }
 
-function isYellowHighlightBlock(block: NormalizedDocumentBlock): boolean {
-  const hl = block.runs.some(
-    (r) => r.highlight && /yellow|#fff|^#?ff[ef]/i.test(r.highlight)
-  );
-  return hl && block.rawText.length > 12;
+function configuredColor(value: string | undefined, fallback: RegExp): RegExp {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === "blue") return BLUE;
+  if (normalized === "yellow") return YELLOW;
+  return value?.trim()
+    ? new RegExp(`^#?${escapeRegExp(value.trim().replace(/^#/, ""))}$`, "i")
+    : fallback;
+}
+
+function optionContentRuns(runs: DocumentRunStyle[], label: string, text: string): DocumentRunStyle[] {
+  const raw = runs.map((run) => run.text).join("");
+  const prefix = raw.match(new RegExp(`^\\s*\\*?\\s*${label}\\s*[.)]\\s*`, "i"))?.[0] ?? "";
+  const content = raw.slice(prefix.length);
+  if (content.trim() !== text) return [{ text }];
+  const offset = prefix.length + content.length - content.trimStart().length;
+  return sliceRuns(runs, offset, offset + text.length);
+}
+
+const YELLOW = /^(?:yellow|#?(?:ffff00|fff2cc|ffe699))$/i;
+const BLUE = /^(?:blue|cyan|darkBlue|darkCyan|#?(?:0000ff|00ffff|000080|0070c0|00b0f0|add8e6|4472c4|5b9bd5|d9eaf7))$/i;
+
+function colorMatches(run: DocumentRunStyle, colors: RegExp, source?: "background" | "font"): boolean {
+  return source === "font"
+    ? colors.test(run.colorHex ?? "")
+    : colors.test(run.highlight ?? run.shading ?? "");
 }
 
 // Patterns
-const PAGE_NOISE_RE = /^(?:page\s*\d+(?:\s*(?:of|\/)\s*\d+)?|trang\s*\d+(?:\s*(?:\/|trên)\s*\d+)?|[-–—]\s*\d{1,3}\s*[-–—])$/i;
-const SECTION_DIVIDER_RE = /^(?:part|section|phần|module|topic)\s+[ivx0-9a-z]+\b/i;
+const PAGE_NOISE_RE = /^(?:page\s*\d+(?:\s*(?:of|\/)\s*\d+)?|trang\s*\d+(?:\s*(?:\/|trên)\s*\d+)?|[-–—]\s*\d+\s*[-–—])$/i;
+const SECTION_DIVIDER_RE = /^(?:part|section|phần|module|topic)\s+(?:[ivxlcdm]+|[a-z]|\d+)(?=$|[^\p{L}\p{N}])/iu;
 const STATEMENT_LINE_RE = /^\s*([a-h])\s*[.)]\s+(.+)$/;
 const ORDERING_SEQUENCE_RE = /^[a-h](?:\s*[-–—→>,]\s*[a-h]){2,}$/i;
+
+const SHARED_CONTENT_HEADING_RE = /^(?:shared content|reading group)(?:\s+\d+)?\s*[:.]?$/i;
 
 const READING_CUE_RE =
   /^(?:(?:part|section|exercise|task|bài|phần|questions?|câu)?\s*(?:[ivx0-9]+\s*(?:[-–—.]\s*\d+)?|[a-d])?\s*[.:)]?\s*)?(?:read\s+the\s+(?:following\s+)?(?:passage|text|article|advertisement|notice|email|story|extract|leaflet|announcement)|complete\s+the\s+(?:following\s+)?(?:passage|text)|listen\s+to\s+the\s+(?:following\s+)?(?:recording|conversation|talk|audio|dialogue)|cloze\s*test|reading\s*(?:passage|comprehension)?\s*\d*|đọc\s*(?:kỹ\s*)?(?:đoạn\s*văn|bài\s*đọc)|nghe\s*(?:đoạn|bài)|điền\s*(?:từ\s*)?vào\s*đoạn\s*văn|mark\s+the\s+letter\s+[A-D].*?(?:numbered\s+blanks|passage|text))/i;
 
 const QUESTION_START_RE =
-  /^(?:câu(?:\s*hỏi)?|question|blank|bài)\s*(\d{1,3})\s*(?:[.):\-–—]\s*(.*)|\s+(.+))?$|^q\.?\s*(\d{1,3})\s*[.):\-]?\s*(.*)$|^(\d{1,3})[.):]\s*(.*)$/i;
+  /^(?:câu(?:\s*hỏi)?|question)\s*(\d+)\s*(?:[.):\-–—]\s*(.*)|\s+(.+))?$|^q\.?\s*(\d+)\s*[.):\-]?\s*(.*)$|^(\d+)[.):]\s*(.*)$/i;
 
-const QUESTION_RANGE_RE = /(?:questions?|blanks?|câu)\s*(?:from\s*)?(\d{1,3})\s*(?:to|[-–—])\s*(\d{1,3})/i;
+const QUESTION_RANGE_RE = /(?:questions?|blanks?|câu)\s*(?:from\s*)?(\d+)\s*(?:to|[-–—])\s*(\d+)/i;
 
 const ANSWER_SECTION_RE =
   /^(?:bảng\s*đáp\s*án|đáp\s*án(?:\s*(?:trắc\s*nghiệm|tham\s*khảo))?|answer\s*key|key)\b[:.\s]*$/i;
@@ -205,10 +211,12 @@ const INLINE_ANSWER_RE =
 const INLINE_EXPLANATION_RE =
   /^(?:lời\s*giải|giải\s*thích|hướng\s*dẫn\s*giải|giải|explanation|solution|đáp\s*án\s*và\s*lời\s*giải)\s*[:.]\s*(.*)$/i;
 
-const INLINE_OPTION_WIDE_RE = /(?:^|(?:\s{2,}|\t))(\*?)\s*([A-Fa-f])[.)]\s+/g;
+const INLINE_OPTION_WIDE_RE = /(?:^|(?:\s{2,}|\t))(\*?)\s*([A-F])[.)]\s+/g;
 const COMPACT_OPTION_MARKER_RE = /(?:^|\s)(\*?)\s*([A-F])[.)]\s+/g;
 
 interface ParsedChoiceToken {
+  start: number;
+  end: number;
   label: string;
   content: string;
   starred: boolean;
@@ -218,28 +226,14 @@ function splitInlineChoices(text: string): ParsedChoiceToken[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
 
-  // 1. Strict double-space / tab separated choices
-  const wideMatches = Array.from(trimmed.matchAll(INLINE_OPTION_WIDE_RE));
-  if (wideMatches.length >= 2) {
-    return wideMatches.map((m, i) => {
-      const start = (m.index ?? 0) + m[0].length;
-      const end = i + 1 < wideMatches.length ? (wideMatches[i + 1].index ?? trimmed.length) : trimmed.length;
-      return {
-        starred: m[1] === "*",
-        label: m[2].toUpperCase(),
-        content: trimmed.slice(start, end).trim(),
-      };
-    });
-  }
-
-  // 2. Single-space compact inline choices like "A. downtown B. downfall C. downgrade D. downside"
-  if (/^\*?\s*A\s*[.)]\s+/i.test(trimmed) || /^\*?\s*C\s*[.)]\s+/.test(trimmed)) {
+  // Compact sequential choices like "A. downtown B. downfall C. downgrade D. downside"
+  if (/^\*?\s*[A-F]\s*[.)]\s+/.test(trimmed)) {
     const compactMatches = Array.from(trimmed.matchAll(COMPACT_OPTION_MARKER_RE));
     const filtered: RegExpMatchArray[] = [];
     for (const m of compactMatches) {
       const label = m[2];
       if (filtered.length === 0) {
-        if (label === "A" || label === "C") filtered.push(m);
+        filtered.push(m);
       } else {
         const prevCode = filtered[filtered.length - 1][2].charCodeAt(0);
         if (label.charCodeAt(0) === prevCode + 1) {
@@ -252,6 +246,8 @@ function splitInlineChoices(text: string): ParsedChoiceToken[] {
         const start = (m.index ?? 0) + m[0].length;
         const end = i + 1 < filtered.length ? (filtered[i + 1].index ?? trimmed.length) : trimmed.length;
         return {
+          start: (m.index ?? 0) + m[0].indexOf(m[1] + m[2]),
+          end,
           starred: m[1] === "*",
           label: m[2].toUpperCase(),
           content: trimmed.slice(start, end).trim(),
@@ -260,12 +256,30 @@ function splitInlineChoices(text: string): ParsedChoiceToken[] {
     }
   }
 
-  // 3. Single option line (e.g. "A. downtown" or "a) downtown" — exclude lowercase "a." which is commonly an ordering statement unless clearly "a)")
+  // Wide separators permit nonsequential labels.
+  const wideMatches = Array.from(trimmed.matchAll(INLINE_OPTION_WIDE_RE));
+  if (wideMatches.length >= 2) {
+    return wideMatches.map((m, i) => {
+      const start = (m.index ?? 0) + m[0].length;
+      const end = i + 1 < wideMatches.length ? (wideMatches[i + 1].index ?? trimmed.length) : trimmed.length;
+      return {
+        start: (m.index ?? 0) + m[0].indexOf(m[1] + m[2]),
+        end,
+        starred: m[1] === "*",
+        label: m[2].toUpperCase(),
+        content: trimmed.slice(start, end).trim(),
+      };
+    });
+  }
+
+  // Single option line (e.g. "A. downtown" or "a) downtown" — exclude lowercase "a." which is commonly an ordering statement unless clearly "a)")
   const singleMatch = trimmed.match(/^(\*?)\s*([A-F])\s*[.)]\s+(.+)$/) ??
     trimmed.match(/^(\*?)\s*([a-f])\s*\)\s+(.+)$/);
   if (singleMatch) {
     return [
       {
+        start: 0,
+        end: trimmed.length,
         starred: singleMatch[1] === "*",
         label: singleMatch[2].toUpperCase(),
         content: singleMatch[3].trim(),
@@ -279,6 +293,7 @@ function splitInlineChoices(text: string): ParsedChoiceToken[] {
 function splitPromptAndLeadingOptions(restText: string): {
   promptPart: string;
   inlineOptions: ParsedChoiceToken[];
+  optionOffset?: number;
 } {
   const trimmed = restText.trim();
   if (!trimmed) return { promptPart: "", inlineOptions: [] };
@@ -298,7 +313,7 @@ function splitPromptAndLeadingOptions(restText: string): {
     const optTail = trimmed.slice(firstOpt).trim();
     const choices = splitInlineChoices(optTail);
     if (choices.length >= 2) {
-      return { promptPart, inlineOptions: choices };
+      return { promptPart, inlineOptions: choices, optionOffset: firstOpt + trimmed.slice(firstOpt).search(/\S/) };
     }
   }
 
@@ -329,12 +344,12 @@ function classifyPassageType(instructions: string, bodyText: string): PassageTyp
 interface EmbeddedBlankInfo {
   number: number;
   blankReference: string;
-  contextSnippet: string;
 }
 
 function extractEmbeddedBlanks(
   passageText: string,
-  instructions: string
+  instructions: string,
+  customPatterns: RegExp[] = []
 ): EmbeddedBlankInfo[] {
   const found = new Map<number, EmbeddedBlankInfo>();
   const hasBlankCue =
@@ -343,22 +358,27 @@ function extractEmbeddedBlanks(
 
   // Explicit blank patterns: "(63) ____", "(63) ...", "[63] ____", "___(63)___", "Blank 63", "__63__"
   const explicitBlankRe =
-    /(?:(?:_{2,}\s*)?\(\s*(\d{1,3})\s*\)\s*(?:_{2,}|\.{2,}|…+)?|\[\s*(\d{1,3})\s*\]\s*(?:_{2,}|\.{2,}|…+)?|blank\s*(\d{1,3})\b|_{2,}\s*(\d{1,3})\s*_{2,})/gi;
+    /(?:(?:_{2,}\s*)?\(\s*(\d+)\s*\)\s*(?:_{2,}|\.{2,}|\u2026+|\[blank\])?|\[\s*(\d+)\s*\]\s*(?:_{2,}|\.{2,}|\u2026+|\[blank\])?|\bblank\s*(\d+)\b|_{2,}\s*(\d+)\s*_{2,})/gi;
 
-  const candidates: Array<{ num: number; idx: number; len: number; explicitDash: boolean }> = [];
+  const candidates: Array<{ num: number; explicitDash: boolean }> = [];
   for (const m of passageText.matchAll(explicitBlankRe)) {
     const rawNum = m[1] ?? m[2] ?? m[3] ?? m[4];
     const num = Number(rawNum);
-    if (!Number.isFinite(num) || num <= 0 || num > 300) continue;
+    if (!Number.isFinite(num) || num <= 0) continue;
     const matchStr = m[0];
     const explicitDash =
-      /_|\.\.|…|blank/i.test(matchStr) || matchStr.startsWith("[");
+      /_|\.\.|\u2026|blank/i.test(matchStr) || matchStr.startsWith("[");
     candidates.push({
       num,
-      idx: m.index ?? 0,
-      len: matchStr.length,
       explicitDash,
     });
+  }
+
+  for (const pattern of customPatterns) {
+    for (const match of passageText.matchAll(pattern)) {
+      const num = Number(match[1]);
+      if (Number.isSafeInteger(num) && num > 0) candidates.push({ num, explicitDash: true });
+    }
   }
 
   // Keep candidates that have explicit dashes/brackets/blank cues, OR form a sequential numbered cluster (>=2 consecutive ints)
@@ -372,19 +392,13 @@ function extractEmbeddedBlanks(
 
   for (const c of validCandidates) {
     if (found.has(c.num)) continue;
-    const start = Math.max(0, c.idx - 42);
-    const end = Math.min(passageText.length, c.idx + c.len + 42);
-    const snippetRaw = passageText.slice(start, end).replace(/\s+/g, " ").trim();
-    const prefix = start > 0 ? "..." : "";
-    const suffix = end < passageText.length ? "..." : "";
     found.set(c.num, {
       number: c.num,
       blankReference: `(${c.num})`,
-      contextSnippet: `${prefix}${snippetRaw}${suffix}`,
     });
   }
 
-  return Array.from(found.values()).sort((a, b) => a.number - b.number);
+  return Array.from(found.values());
 }
 
 function isLikelyPassageTitle(block: NormalizedDocumentBlock): boolean {
@@ -411,6 +425,7 @@ function isLikelyPassageTitle(block: NormalizedDocumentBlock): boolean {
 
 interface ParsedOptionEntry {
   label: string;
+  originalLabel?: string;
   contentText: string;
   starred: boolean;
   runs: DocumentRunStyle[];
@@ -442,7 +457,7 @@ function tryExtractOptionSetsFromTable(
       if (!c) continue;
       totalNonEmptyCells += 1;
       if (
-        /^(?:(?:câu|question|q|blank)?\s*\d{1,3}\s*[.):\-]?\s*)?\*?\s*[A-Fa-f]\s*[.)]\s+/i.test(
+        /^(?:(?:câu|question|q|blank)?\s*\d+\s*[.):\-]?\s*)?\*?\s*[A-Fa-f]\s*[.)]\s+/i.test(
           c
         )
       ) {
@@ -503,7 +518,7 @@ function tryExtractOptionSetsFromTable(
     // Check if cell 0 is just a question/blank number like "63" or "63." or "Question 63"
     const firstCell = row[0]?.trim() ?? "";
     const firstNumMatch = firstCell.match(
-      /^(?:(?:câu|question|q|blank)\s*)?(\d{1,3})\s*[.):]?$/i
+      /^(?:(?:câu|question|q|blank)\s*)?(\d+)\s*[.):]?$/i
     );
     const startCellIdx = firstNumMatch ? 1 : 0;
     if (firstNumMatch) {
@@ -514,11 +529,13 @@ function tryExtractOptionSetsFromTable(
     for (let cIdx = startCellIdx; cIdx < row.length; cIdx += 1) {
       const cellText = row[cIdx]?.trim() ?? "";
       if (!cellText) continue;
-      const cellRuns = styledRow?.[cIdx]?.runs ?? [{ text: cellText }];
+      const sourceCell = styledRow?.[cIdx];
+      const cellLeadingSpace = sourceCell ? sourceCell.text.length - sourceCell.text.trimStart().length : 0;
+      const cellRuns = sourceCell ? sliceRuns(sourceCell.runs, cellLeadingSpace) : [{ text: cellText }];
 
       // Support compact inline inside one cell, e.g. "63. A. foo B. bar C. baz D. qux"
       const cellQMatch = cellText.match(
-        /^(?:câu|question|q|blank)?\s*(\d{1,3})\s*[.):\-]\s+([\s\S]+)$/i
+        /^(?:câu|question|q|blank)?\s*(\d+)\s*[.):\-]\s+([\s\S]+)$/i
       );
       let cellNumHint = rowNumHint;
       let cleanCellText = cellText;
@@ -538,9 +555,10 @@ function tryExtractOptionSetsFromTable(
           numberHint: cellNumHint,
           entries: inlineFromCell.map((ch) => ({
             label: ch.label,
+            originalLabel: cellNumHint === null ? undefined : (cellQMatch ? cellText.slice(0, -cleanCellText.length).trim().replace(/[:.)-]$/, "") : firstCell),
             contentText: ch.content,
             starred: ch.starred,
-            runs: [{ text: ch.content }],
+            runs: sliceRuns(cellRuns, cellText.length - cleanCellText.length + ch.start, cellText.length - cleanCellText.length + ch.end),
             rawBlock: block,
           })),
           sourcePage: block.pageNumber,
@@ -549,6 +567,7 @@ function tryExtractOptionSetsFromTable(
       } else if (inlineFromCell.length === 1) {
         const entry: ParsedOptionEntry = {
           label: inlineFromCell[0].label,
+          originalLabel: rowNumHint === null ? undefined : firstCell,
           contentText: inlineFromCell[0].content,
           starred: inlineFromCell[0].starred,
           runs: cellRuns,
@@ -599,7 +618,7 @@ function compileTemplateMatchers(config?: ExtractionTemplateConfig | null) {
     .map((p) => p.trim())
     .filter(Boolean)
     .map((pattern) => {
-      const escaped = escapeRegExp(pattern).replace(/\\\{n\\\}/gi, "(\\d{1,3})");
+      const escaped = escapeRegExp(pattern).replace(/\\\{n\\\}/gi, "(\\d+)");
       return new RegExp(`^${escaped}\\s*(.*)$`, "i");
     });
   const sectionRes = (config.sectionMarkers ?? [])
@@ -619,7 +638,7 @@ function hasReadingContextEvidence(
 ): boolean {
   const first = mainBlocks[startIdx]?.rawText ?? "";
   if (
-    /\(\s*\d{1,3}\s*\)\s*_{2,}|\[\s*\d{1,3}\s*\]\s*_{2,}|\[\s*(?:I|II|III|IV|V)\s*\]/.test(
+    /\(\s*\d+\s*\)\s*_{2,}|\[\s*\d+\s*\]\s*_{2,}|\[\s*(?:I|II|III|IV|V)\s*\]/.test(
       first
     )
   ) {
@@ -687,10 +706,21 @@ export function analyzeStructuredDocument(
   } | null
 ): StructuredExtractionOutput {
   const blocks = rawBlocks
+    .map((block, index) => ({ ...block, blockIndex: block.blockIndex ?? index }))
     .filter((b) => b.rawText.trim().length > 0 || b.images.length > 0)
-    .filter((b) => !PAGE_NOISE_RE.test(b.rawText.trim()))
-    .map((b, idx) => ({ ...b, blockIndex: b.blockIndex ?? idx }));
+    .filter((b) => b.images.length > 0 || !PAGE_NOISE_RE.test(b.rawText.trim()));
   const warnings: string[] = [];
+  const formatting = templateContext?.configuration.formattingHints;
+  const answerPattern = configuredColor(formatting?.answerColor, BLUE);
+  const explanationPattern = configuredColor(formatting?.explanationColor, YELLOW);
+  const hasExplanationColor = (block: NormalizedDocumentBlock) =>
+    formatting?.explanationHighlightEnabled !== false &&
+    [...block.runs, ...(block.tableStyledRows?.flatMap((row) => row.flatMap((cell) => cell.runs)) ?? [])]
+      .some((run) => run.text.trim() && colorMatches(run, explanationPattern, formatting?.explanationColorSource));
+  const blankPatterns = (templateContext?.configuration.numberedBlankPatterns ?? [])
+    .map((pattern) => pattern.trim())
+    .filter((pattern) => pattern.split("{n}").length === 2 && pattern.length > 3)
+    .map((pattern) => new RegExp(escapeRegExp(pattern).replace(/\\\{n\\\}/u, "(\\d+)"), "giu"));
   const templateMatchers = compileTemplateMatchers(templateContext?.configuration);
   let templateMatchHits = 0;
 
@@ -704,8 +734,7 @@ export function analyzeStructuredDocument(
     teacherNotes: [] as string[],
   };
 
-  let section: "main" | "answers" | "solutions" | "vocabulary" | "translation" | "teacher_notes" =
-    "main";
+  let section: "main" | "answers" | "solutions" = "main";
 
   for (const b of blocks) {
     const t = b.rawText.trim();
@@ -717,46 +746,18 @@ export function analyzeStructuredDocument(
       section = "answers";
       continue;
     }
-    const vocabMatch = t.match(VOCAB_SECTION_RE);
-    if (vocabMatch) {
-      section = "vocabulary";
-      if (vocabMatch[1]?.trim()) supplementaryNotes.vocabularyNotes.push(vocabMatch[1].trim());
-      continue;
-    }
-    const transMatch = t.match(TRANSLATION_SECTION_RE);
-    if (transMatch) {
-      section = "translation";
-      if (transMatch[1]?.trim()) supplementaryNotes.translations.push(transMatch[1].trim());
-      continue;
-    }
-    const teacherNoteMatch = t.match(TEACHER_NOTE_RE);
-    if (teacherNoteMatch) {
-      section = "teacher_notes";
-      if (teacherNoteMatch[1]?.trim()) supplementaryNotes.teacherNotes.push(teacherNoteMatch[1].trim());
-      continue;
-    }
-
-    // Resume main stream if a brand new Reading Passage or explicit numbered Question starts after vocab/translation
-    if (
-      (section === "vocabulary" || section === "translation" || section === "teacher_notes") &&
-      (READING_CUE_RE.test(t) || /^(?:câu(?:\s*hỏi)?|question|q)\s*\d+/i.test(t))
-    ) {
-      section = "main";
-    }
-
     if (section === "answers") answerKeyBlocks.push(b);
     else if (section === "solutions") solutionBlocks.push(b);
-    else if (section === "vocabulary") supplementaryNotes.vocabularyNotes.push(t);
-    else if (section === "translation") supplementaryNotes.translations.push(t);
-    else if (section === "teacher_notes") supplementaryNotes.teacherNotes.push(t);
     else mainBlocks.push(b);
   }
 
   // Parse trailing Answer Key Table (supports "Câu 63 - B", "63. B  64. A", tables, etc.)
+  // Existing custom templates retain their authored key conventions.
+  const allowExplicitKeys = Boolean(templateContext);
   const trailingAnswers = new Map<number, string[]>();
   if (settings.extractAnswerKeys) {
     const keyPairRe =
-      /(?:câu|question|q|blank)?\s*(\d{1,3})\s*[.):\-–—]?\s*([A-F](?:\s*[,;/]\s*[A-F])*)(?=\s|$|[,;|])/gi;
+      /(?:câu|question|q|blank)?\s*(\d+)\s*[.):\-–—]?\s*([A-F](?:\s*[,;/]\s*[A-F])*)(?=\s|$|[,;|])/gi;
     for (const ab of answerKeyBlocks) {
       for (const m of ab.rawText.matchAll(keyPairRe)) {
         const num = Number(m[1]);
@@ -796,6 +797,7 @@ export function analyzeStructuredDocument(
   // Stage 2: Extract Reading Groups, Explicit Questions, and Detached Option Sets
   interface ReadingGroupContext {
     group: ParsedReadingGroup;
+    outline?: DocumentOutlineNode;
     passageBlocks: NormalizedDocumentBlock[];
     embeddedBlanks: EmbeddedBlankInfo[];
     detachedOptionSets: Array<{
@@ -811,6 +813,8 @@ export function analyzeStructuredDocument(
     tempId: string;
     questionNumber?: number;
     originalQuestionNumber?: number | null;
+    originalLabel: string;
+    sectionId: number;
     blankReference?: string | null;
     readingGroupTempId: string | null;
     promptBlocks: NormalizedDocumentBlock[];
@@ -820,7 +824,8 @@ export function analyzeStructuredDocument(
       block: NormalizedDocumentBlock;
       contentText: string;
       starred: boolean;
-      formatSignal: ReturnType<typeof detectRunsFormattingSignal>;
+      runs: DocumentRunStyle[];
+      answerMarkRunLimit?: number;
     }>;
     inlineAnswerLabels: string[];
     explanationBlocks: NormalizedDocumentBlock[];
@@ -873,14 +878,22 @@ export function analyzeStructuredDocument(
     activeRgCtx.group.passageContent = built.doc;
     activeRgCtx.group.passageText = built.text;
     activeRgCtx.group.passageMedia = built.images;
+    const lastPassageBlock = activeRgCtx.passageBlocks.at(-1);
+    if (lastPassageBlock) {
+      activeRgCtx.group.sourcePageEnd = lastPassageBlock.pageNumber;
+      const outline = activeRgCtx.outline;
+      if (outline) outline.blockEnd = lastPassageBlock.blockIndex ?? outline.blockEnd;
+    }
     activeRgCtx.group.passageType = classifyPassageType(
       activeRgCtx.group.instructions ?? "",
       built.text
     );
     activeRgCtx.embeddedBlanks = extractEmbeddedBlanks(
       built.text,
-      activeRgCtx.group.instructions ?? ""
+      activeRgCtx.group.instructions ?? "",
+      blankPatterns
     );
+    if (activeRgCtx.embeddedBlanks.length > 0) activeRgCtx.group.passageType = "cloze";
     activeRgCtx.group.expectedQuestionNumbers = activeRgCtx.embeddedBlanks.map(
       (b) => b.number
     );
@@ -893,6 +906,8 @@ export function analyzeStructuredDocument(
     currentQ = null;
   };
 
+  let supplementarySection: keyof typeof supplementaryNotes | null = null;
+  let sectionId = 0;
   for (let idx = 0; idx < mainBlocks.length; idx += 1) {
     const block = mainBlocks[idx];
     const trimmed = block.rawText.trim();
@@ -907,6 +922,8 @@ export function analyzeStructuredDocument(
       finalizePassage();
       flushQuestion();
       activeRgCtx = null;
+      supplementarySection = null;
+      sectionId += 1;
       documentOutline.push({
         id: uid("sec"),
         kind: "section",
@@ -920,15 +937,29 @@ export function analyzeStructuredDocument(
 
     // 2. Reading Passage Cue (checked BEFORE QUESTION_START_RE so "Question 63-70: Read..." stays Reading Group)
     const isTemplatePassage = templateMatchers.passageRes.some((re) => re.test(trimmed));
-    if (settings.detectReadingGroups && (READING_CUE_RE.test(trimmed) || isTemplatePassage)) {
+    const rangeInstruction = /^(?:questions?|câu)\s*\d+\s*(?:to|[-–—]|đến)\s*\d+/iu.test(trimmed);
+    const explicitBlankBlock = !collectingPassage && !QUESTION_START_RE.test(trimmed) &&
+      extractEmbeddedBlanks(trimmed, "", blankPatterns).length > 0 &&
+      (isLikelyPassageTitle(block) || hasReadingContextEvidence(mainBlocks, idx));
+    const titleBeforeBlanks = !collectingPassage && isLikelyPassageTitle(block) &&
+      extractEmbeddedBlanks(mainBlocks[idx + 1]?.rawText ?? "", "", blankPatterns).length > 0;
+    const nextText = mainBlocks[idx + 1]?.rawText.trim() ?? "";
+    const nextIsPassage = nextText.length >= 100 &&
+      !QUESTION_START_RE.test(nextText) && !splitInlineChoices(nextText).length;
+    const titledPassage = !collectingPassage && nextIsPassage && isLikelyPassageTitle(block) &&
+      hasReadingContextEvidence(mainBlocks, idx + 1);
+    const structuralPassage = explicitBlankBlock || titleBeforeBlanks || titledPassage;
+    if (settings.detectReadingGroups &&
+      (READING_CUE_RE.test(trimmed) || SHARED_CONTENT_HEADING_RE.test(trimmed) || isTemplatePassage || rangeInstruction || structuralPassage)) {
       finalizePassage();
       flushQuestion();
 
+      supplementarySection = null;
       const groupId = uid("rg");
       const newGroup: ParsedReadingGroup = {
         tempId: groupId,
         title: `Reading Group ${groupContexts.length + 1}`,
-        instructions: trimmed,
+        instructions: structuralPassage ? null : trimmed,
         passageType: "comprehension",
         passageContent: makeSimpleDoc(""),
         passageText: "",
@@ -938,20 +969,46 @@ export function analyzeStructuredDocument(
       };
       activeRgCtx = {
         group: newGroup,
-        passageBlocks: [],
+        passageBlocks: structuralPassage ? [block] : [],
         embeddedBlanks: [],
         detachedOptionSets: [],
       };
       groupContexts.push(activeRgCtx);
-      documentOutline.push({
+      const outline: DocumentOutlineNode = {
         id: groupId,
         kind: "reading_group",
         title: trimmed.slice(0, 100),
         pageNumber: block.pageNumber,
         blockStart: blockIdx,
         blockEnd: blockIdx,
-      });
+      };
+      activeRgCtx.outline = outline;
+      documentOutline.push(outline);
       collectingPassage = true;
+      continue;
+    }
+
+    if (QUESTION_START_RE.test(trimmed) || isTemplateSection || isTemplatePassage) {
+      supplementarySection = null;
+    }
+    const supplementaryHeading = [
+      ["vocabularyNotes", VOCAB_SECTION_RE],
+      ["translations", TRANSLATION_SECTION_RE],
+      ["teacherNotes", TEACHER_NOTE_RE],
+    ] as const;
+    const heading = supplementaryHeading.find(([, pattern]) => pattern.test(trimmed));
+    const belongsToExplanation = currentQ && settings.extractExplanations &&
+      (currentQ.inExplanation || (currentQ.optionBlocks.length >= 2 && hasExplanationColor(block)));
+    if (heading && (!belongsToExplanation || heading[0] === "teacherNotes")) {
+      finalizePassage();
+      flushQuestion();
+      supplementarySection = heading[0];
+      const text = trimmed.match(heading[1])?.[1]?.trim();
+      if (text) supplementaryNotes[supplementarySection].push(text);
+      continue;
+    }
+    if (supplementarySection) {
+      supplementaryNotes[supplementarySection].push(trimmed);
       continue;
     }
 
@@ -959,17 +1016,20 @@ export function analyzeStructuredDocument(
     const tableOptionSets = settings.detectOptions
       ? tryExtractOptionSetsFromTable(block)
       : null;
-    if (tableOptionSets) {
-      if (currentQ && currentQ.optionBlocks.length === 0 && tableOptionSets.length === 1) {
+    if (tableOptionSets && !currentQ?.inExplanation) {
+      if (currentQ && tableOptionSets.length === 1 &&
+        (tableOptionSets[0].numberHint === null || tableOptionSets[0].numberHint === currentQ.originalQuestionNumber) &&
+        !tableOptionSets[0].entries.some((entry) => currentQ?.optionBlocks.some((option) => option.label === entry.label))) {
         for (const entry of tableOptionSets[0].entries) {
           currentQ.optionBlocks.push({
             label: entry.label,
             block: entry.rawBlock,
             contentText: entry.contentText,
             starred: entry.starred,
-            formatSignal: detectRunsFormattingSignal(entry.runs),
+            runs: entry.runs,
           });
         }
+        currentQ.rawLines.push(trimmed);
         currentQ.blockEnd = blockIdx;
         continue;
       }
@@ -1006,11 +1066,6 @@ export function analyzeStructuredDocument(
     ) {
       finalizePassage();
       if (detachedChoices.length > 0) {
-        const fmt =
-          detachedChoices.length === 1
-            ? detectRunsFormattingSignal(block.runs)
-            : { isHighlighted: false, isColored: false, isBoldAndUnderlined: false, reason: null };
-
         for (const ch of detachedChoices) {
           if (
             ch.label === "A" &&
@@ -1034,14 +1089,9 @@ export function analyzeStructuredDocument(
             label: ch.label,
             contentText: ch.content,
             starred: ch.starred,
-            runs:
-              detachedChoices.length === 1
-                ? block.runs
-                : [{ text: ch.content }],
+            runs: sourceRuns(block, ch.start, ch.end),
             rawBlock: block,
           });
-          // Store formatting hint inside entry rawBlock via original runs when 1 option per block
-          void fmt;
         }
         continue;
       }
@@ -1061,25 +1111,37 @@ export function analyzeStructuredDocument(
         }
       }
     }
-    const qMatch = !isContentTable
+    const qMatch = !isContentTable && !rangeInstruction
       ? templateQMatch ?? trimmed.match(QUESTION_START_RE)
       : null;
-    if (qMatch) {
+    const bareNumber = !templateQMatch && qMatch?.[6] !== undefined;
+    const bareStem = qMatch?.[7] ?? "";
+    const nextBlock = mainBlocks[idx + 1];
+    const bareNumberHasEvidence = !block.isListItem && (
+      (bareNumber && splitPromptAndLeadingOptions(bareStem).inlineOptions.length > 0) ||
+      (!collectingPassage && ((/[?:]$/.test(bareStem) && !currentQ?.inExplanation) ||
+        splitInlineChoices(nextTrimmed)[0]?.label === "A" ||
+        Boolean(nextBlock && tryExtractOptionSetsFromTable(nextBlock)))));
+    const candidateNumber = Number(templateQMatch?.[1] ?? qMatch?.[1] ?? qMatch?.[4] ?? qMatch?.[6]);
+    if (qMatch && Number.isSafeInteger(candidateNumber) && candidateNumber > 0 && (!bareNumber || bareNumberHasEvidence)) {
       finalizePassage();
       flushQuestion();
 
-      const qNum = templateQMatch
-        ? Number(templateQMatch[1])
-        : Number(qMatch[1] ?? qMatch[4] ?? qMatch[6]);
+      const qNum = candidateNumber;
+      const range = activeRgCtx?.group.instructions?.match(QUESTION_RANGE_RE);
+      if (range && (qNum < Number(range[1]) || qNum > Number(range[2]))) {
+        activeRgCtx = null;
+      }
       const rawRest = templateQMatch
         ? (templateQMatch[2] ?? "").trim()
         : (qMatch[2] ?? qMatch[3] ?? qMatch[5] ?? qMatch[7] ?? "").trim();
-      const { promptPart, inlineOptions } = settings.detectOptions
+      const { promptPart, inlineOptions, optionOffset = 0 } = settings.detectOptions
         ? splitPromptAndLeadingOptions(rawRest)
         : { promptPart: rawRest, inlineOptions: [] };
 
-      const prefixLen = promptPart ? trimmed.indexOf(promptPart) : trimmed.length;
-      const promptRuns = sliceRunsPrefix(block.runs, Math.max(0, prefixLen));
+      const restStart = trimmed.length - rawRest.length;
+      const originalLabel = trimmed.slice(0, restStart).trimEnd().replace(/[:.)–—-]$/u, "").trimEnd();
+      const promptRuns = sourceRuns(block, restStart, restStart + promptPart.length);
       const initialPromptBlocks: NormalizedDocumentBlock[] =
         promptPart || block.images.length > 0
           ? [{ ...block, rawText: promptPart, runs: promptRuns }]
@@ -1087,8 +1149,10 @@ export function analyzeStructuredDocument(
 
       currentQ = {
         tempId: uid("q"),
-        questionNumber: Number.isNaN(qNum) ? undefined : qNum,
-        originalQuestionNumber: Number.isNaN(qNum) ? null : qNum,
+        questionNumber: qNum,
+        originalQuestionNumber: qNum,
+        originalLabel,
+        sectionId,
         blankReference: null,
         readingGroupTempId: activeRgCtx ? activeRgCtx.group.tempId : null,
         promptBlocks: initialPromptBlocks,
@@ -1098,12 +1162,7 @@ export function analyzeStructuredDocument(
           block,
           contentText: ch.content,
           starred: ch.starred,
-          formatSignal: {
-            isHighlighted: false,
-            isColored: false,
-            isBoldAndUnderlined: false,
-            reason: null,
-          },
+          runs: sourceRuns(block, restStart + optionOffset + ch.start, restStart + optionOffset + ch.end),
         })),
         inlineAnswerLabels: [],
         explanationBlocks: [],
@@ -1155,10 +1214,11 @@ export function analyzeStructuredDocument(
         };
         groupContexts.push(activeRgCtx);
         collectingPassage = true;
-      } else if (trimmed.length > 0) {
+      } else if (trimmed.length > 0 || block.images.length > 0) {
         unclassifiedBlocks.push({
           id: uid("uncls"),
           rawText: trimmed,
+          contentJson: buildRichTextFromBlocks([block]).doc,
           pageNumber: block.pageNumber,
           blockIndex: blockIdx,
           reason: isContentTable
@@ -1173,32 +1233,42 @@ export function analyzeStructuredDocument(
     currentQ.rawLines.push(trimmed);
     currentQ.blockEnd = blockIdx;
 
+    if (currentQ.inExplanation) {
+      currentQ.explanationBlocks.push(block);
+      continue;
+    }
+
     // Inline Answer hint
     const ansMatch = trimmed.match(INLINE_ANSWER_RE);
-    if (settings.extractAnswerKeys && ansMatch) {
+    if (ansMatch) {
       const targets = ansMatch[1]
         .split(/[,;/\s]+/)
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
-      currentQ.inlineAnswerLabels = targets;
+      if (settings.extractAnswerKeys && allowExplicitKeys) currentQ.inlineAnswerLabels = targets;
       continue;
     }
 
-    // Inline Explanation start or yellow highlight solution
+    const inlineChoices = settings.detectOptions ? splitInlineChoices(trimmed) : [];
+    const nextChoice = splitInlineChoices(nextTrimmed)[0];
+    const moreOptionsFollow = nextChoice && nextChoice.label !== "A" &&
+      !currentQ.optionBlocks.some((option) => option.label === nextChoice.label);
+    const highlightedExplanation = !inlineChoices.length && !tableOptionSets &&
+      currentQ.optionBlocks.length >= 2 && hasExplanationColor(block) && !moreOptionsFollow;
     const expMatch = trimmed.match(INLINE_EXPLANATION_RE);
     if (
-      settings.extractExplanations &&
-      (expMatch || (currentQ.optionBlocks.length > 0 && isYellowHighlightBlock(block)))
+      settings.extractExplanations && !inlineChoices.length && !tableOptionSets &&
+      (expMatch || highlightedExplanation)
     ) {
       currentQ.inExplanation = true;
-      currentQ.explanationSource = expMatch ? "inline_below" : "highlight_yellow";
+      currentQ.explanationSource = expMatch ? "inline_below" : "background_highlight";
       currentQ.explanationConfidence = expMatch ? "high" : "medium";
       const bodyTxt = expMatch ? expMatch[1].trim() : trimmed;
-      if (bodyTxt || block.images.length > 0) {
+      if (bodyTxt || block.images.length > 0 || block.tableRows?.length) {
         currentQ.explanationBlocks.push({
           ...block,
           rawText: bodyTxt,
-          runs: expMatch ? sliceRunsPrefix(block.runs, trimmed.indexOf(bodyTxt)) : block.runs,
+          runs: expMatch ? sourceRuns(block, trimmed.lastIndexOf(bodyTxt)) : block.runs,
         });
       }
       continue;
@@ -1219,20 +1289,14 @@ export function analyzeStructuredDocument(
       }
     }
 
-    // Options detection inside Question
-    const inlineChoices = settings.detectOptions ? splitInlineChoices(trimmed) : [];
     if (inlineChoices.length > 0) {
-      const fmtSignal =
-        inlineChoices.length === 1
-          ? detectRunsFormattingSignal(block.runs)
-          : { isHighlighted: false, isColored: false, isBoldAndUnderlined: false, reason: null };
       for (const ch of inlineChoices) {
         currentQ.optionBlocks.push({
           label: ch.label,
           block,
           contentText: ch.content,
           starred: ch.starred,
-          formatSignal: fmtSignal,
+          runs: sourceRuns(block, ch.start, ch.end),
         });
       }
       continue;
@@ -1243,6 +1307,10 @@ export function analyzeStructuredDocument(
       currentQ.promptBlocks.push(block);
     } else {
       const lastOpt = currentQ.optionBlocks[currentQ.optionBlocks.length - 1];
+      // A trailing paragraph can be preserved for review without using it as answer evidence.
+      if (!moreOptionsFollow) lastOpt.answerMarkRunLimit ??= lastOpt.runs.length;
+      lastOpt.runs = [...lastOpt.runs, { text: "\n" }, ...block.runs];
+      lastOpt.block = { ...lastOpt.block, images: [...lastOpt.block.images, ...block.images] };
       lastOpt.contentText = `${lastOpt.contentText}\n${trimmed}`.trim();
     }
   }
@@ -1252,33 +1320,25 @@ export function analyzeStructuredDocument(
 
   // Stage 3: Reconcile Cloze Blanks & Detached Option Sets per Reading Group
   const unmatchedOptionSets: UnmatchedOptionSet[] = [];
+  const questionsByGroup = new Map<string, QuestionBuilder[]>();
+  for (const question of questionBuilders) {
+    if (!question.readingGroupTempId) continue;
+    const groupQuestions = questionsByGroup.get(question.readingGroupTempId) ?? [];
+    groupQuestions.push(question);
+    questionsByGroup.set(question.readingGroupTempId, groupQuestions);
+  }
 
   for (const ctx of groupContexts) {
     const groupId = ctx.group.tempId;
     const blanks = ctx.embeddedBlanks;
     const blankMap = new Map<number, EmbeddedBlankInfo>(blanks.map((b) => [b.number, b]));
-    const groupQuestions = questionBuilders.filter((qb) => qb.readingGroupTempId === groupId);
+    const groupQuestions = questionsByGroup.get(groupId) ?? [];
 
     // Enrich explicit blank questions whose promptText was empty (e.g. "63. A. foo B. bar")
     for (const qb of groupQuestions) {
       const qNum = qb.originalQuestionNumber ?? qb.questionNumber;
       const blankInfo = qNum ? blankMap.get(qNum) : undefined;
-      if (blankInfo) {
-        qb.blankReference = blankInfo.blankReference;
-        const currentText = buildRichTextFromBlocks(qb.promptBlocks).text;
-        if (!currentText) {
-          const synthetic = `Chỗ trống ${blankInfo.blankReference}: ${blankInfo.contextSnippet}`;
-          qb.promptBlocks = [
-            {
-              kind: "paragraph",
-              pageNumber: qb.sourcePage,
-              rawText: synthetic,
-              runs: [{ text: synthetic }],
-              images: [],
-            },
-          ];
-        }
-      }
+      if (blankInfo) qb.blankReference = blankInfo.blankReference;
     }
 
     // Helper to convert a DetachedOptionSet into optionBlocks cleanly
@@ -1288,7 +1348,7 @@ export function analyzeStructuredDocument(
         block: entry.rawBlock,
         contentText: entry.contentText,
         starred: entry.starred,
-        formatSignal: detectRunsFormattingSignal(entry.runs),
+        runs: entry.runs,
       }));
 
     // 3a. First associate detachedOptionSets carrying an explicit numberHint (e.g. table row "63 | A... | ...")
@@ -1302,26 +1362,17 @@ export function analyzeStructuredDocument(
           existingQ.optionBlocks = toOptionBlocks(dSet);
           continue;
         }
-        if (!existingQ) {
+        if (!existingQ && dSet.entries.length >= 2) {
           const blankInfo = blankMap.get(dSet.numberHint);
-          const promptTxt = blankInfo
-            ? `Chỗ trống ${blankInfo.blankReference}: ${blankInfo.contextSnippet}`
-            : `Câu ${dSet.numberHint} (${ctx.group.title})`;
           const qb: QuestionBuilder = {
             tempId: uid("q"),
             questionNumber: dSet.numberHint,
             originalQuestionNumber: dSet.numberHint,
-            blankReference: blankInfo?.blankReference ?? `(${dSet.numberHint})`,
+            originalLabel: dSet.entries[0].originalLabel ?? String(dSet.numberHint),
+            sectionId: -1,
+            blankReference: blankInfo?.blankReference ?? null,
             readingGroupTempId: groupId,
-            promptBlocks: [
-              {
-                kind: "paragraph",
-                pageNumber: dSet.sourcePage,
-                rawText: promptTxt,
-                runs: [{ text: promptTxt }],
-                images: [],
-              },
-            ],
+            promptBlocks: [],
             statements: [],
             optionBlocks: toOptionBlocks(dSet),
             inlineAnswerLabels: [],
@@ -1330,8 +1381,8 @@ export function analyzeStructuredDocument(
             explanationConfidence: null,
             inExplanation: false,
             sourcePage: dSet.sourcePage,
-            blockStart: dSet.sourcePage ?? 0,
-            blockEnd: dSet.sourcePage ?? 0,
+            blockStart: dSet.entries[0].rawBlock.blockIndex ?? 0,
+            blockEnd: dSet.entries.at(-1)?.rawBlock.blockIndex ?? 0,
             rawLines: [dSet.rawText],
             extraWarnings: [],
           };
@@ -1351,190 +1402,76 @@ export function analyzeStructuredDocument(
     );
     const missingBlanks = blanks.filter((b) => !coveredBlankNums.has(b.number));
 
-    if (missingBlanks.length > 0) {
-      if (unnumberedDetached.length === missingBlanks.length) {
-        for (let k = 0; k < missingBlanks.length; k += 1) {
-          const blankInfo = missingBlanks[k];
-          const dSet = unnumberedDetached[k];
-          const promptTxt = `Chỗ trống ${blankInfo.blankReference}: ${blankInfo.contextSnippet}`;
-          const qb: QuestionBuilder = {
-            tempId: uid("q"),
-            questionNumber: blankInfo.number,
-            originalQuestionNumber: blankInfo.number,
-            blankReference: blankInfo.blankReference,
-            readingGroupTempId: groupId,
-            promptBlocks: [
-              {
-                kind: "paragraph",
-                pageNumber: dSet.sourcePage,
-                rawText: promptTxt,
-                runs: [{ text: promptTxt }],
-                images: [],
-              },
-            ],
-            statements: [],
-            optionBlocks: toOptionBlocks(dSet),
-            inlineAnswerLabels: [],
-            explanationBlocks: [],
-            explanationSource: null,
-            explanationConfidence: null,
-            inExplanation: false,
-            sourcePage: dSet.sourcePage,
-            blockStart: dSet.sourcePage ?? 0,
-            blockEnd: dSet.sourcePage ?? 0,
-            rawLines: [dSet.rawText],
-            extraWarnings: [],
-          };
-          questionBuilders.push(qb);
-          groupQuestions.push(qb);
-        }
-      } else {
-        // Ambiguous mapping: create blank placeholders cleanly + preserve detached sets for teacher review
-        for (const blankInfo of missingBlanks) {
-          const promptTxt = `Chỗ trống ${blankInfo.blankReference}: ${blankInfo.contextSnippet}`;
-          const qb: QuestionBuilder = {
-            tempId: uid("q"),
-            questionNumber: blankInfo.number,
-            originalQuestionNumber: blankInfo.number,
-            blankReference: blankInfo.blankReference,
-            readingGroupTempId: groupId,
-            promptBlocks: [
-              {
-                kind: "paragraph",
-                pageNumber: ctx.group.sourcePage,
-                rawText: promptTxt,
-                runs: [{ text: promptTxt }],
-                images: [],
-              },
-            ],
-            statements: [],
-            optionBlocks: [],
-            inlineAnswerLabels: [],
-            explanationBlocks: [],
-            explanationSource: null,
-            explanationConfidence: null,
-            inExplanation: false,
-            sourcePage: ctx.group.sourcePage,
-            blockStart: ctx.group.sourcePage ?? 0,
-            blockEnd: ctx.group.sourcePage ?? 0,
-            rawLines: [promptTxt],
-            extraWarnings: [
-              `Liên kết đáp án không rõ ràng cho chỗ trống ${blankInfo.blankReference}: tìm thấy ${unnumberedDetached.length} nhóm phương án rời cho ${missingBlanks.length} chỗ trống. Vui lòng gán hoặc kiểm tra lại.`,
-            ],
-          };
-          questionBuilders.push(qb);
-          groupQuestions.push(qb);
-        }
-
-        for (const dSet of unnumberedDetached) {
-          unmatchedOptionSets.push({
-            id: dSet.id,
-            sourceHint: dSet.numberHint,
-            readingGroupTempId: groupId,
-            options: dSet.entries.map((e) => ({
-              label: e.label,
-              contentJson: makeSimpleDoc(e.contentText),
-              contentText: e.contentText,
-              isCorrect: false,
-            })),
-            sourcePage: dSet.sourcePage,
-            rawText: dSet.rawText,
-          });
-        }
-
-        warnings.push(
-          `Nhóm "${ctx.group.title}" có ${missingBlanks.length} chỗ trống chưa ghép chắc chắn với ${unnumberedDetached.length} bộ đáp án rời — đã giữ lại để giáo viên xác nhận.`
-        );
-      }
-    } else if (unnumberedDetached.length > 0) {
-      // Explicit questions exist without options? Match only if exact 1-to-1
-      const emptyQs = groupQuestions.filter((q) => q.optionBlocks.length === 0);
-      if (emptyQs.length === unnumberedDetached.length) {
-        for (let k = 0; k < emptyQs.length; k += 1) {
-          emptyQs[k].optionBlocks = toOptionBlocks(unnumberedDetached[k]);
-        }
-      } else {
-        for (const dSet of unnumberedDetached) {
-          unmatchedOptionSets.push({
-            id: dSet.id,
-            sourceHint: dSet.numberHint,
-            readingGroupTempId: groupId,
-            options: dSet.entries.map((e) => ({
-              label: e.label,
-              contentJson: makeSimpleDoc(e.contentText),
-              contentText: e.contentText,
-              isCorrect: false,
-            })),
-            sourcePage: dSet.sourcePage,
-            rawText: dSet.rawText,
-          });
-        }
-        warnings.push(
-          `Có ${unnumberedDetached.length} bộ phương án rời không ghép được tự động vào câu hỏi trong "${ctx.group.title}".`
-        );
-      }
+    for (const blank of missingBlanks) {
+      warnings.push(`UNMATCHED_BLANK: "${ctx.group.title}" — ${blank.blankReference} chưa có câu hỏi tương ứng.`);
+    }
+    for (const set of unnumberedDetached) {
+      unmatchedOptionSets.push({
+        id: set.id,
+        sourceHint: set.numberHint,
+        readingGroupTempId: groupId,
+        options: set.entries.map((entry) => ({
+          label: entry.label,
+          contentJson: makeSimpleDoc(entry.contentText),
+          contentText: entry.contentText,
+          isCorrect: false,
+        })),
+        sourcePage: set.sourcePage,
+        rawText: set.rawText,
+      });
+    }
+    if (unnumberedDetached.length) {
+      warnings.push(`UNMATCHED_OPTIONS: "${ctx.group.title}" — ${unnumberedDetached.length} bộ phương án cần được gán thủ công.`);
     }
 
-    // Attach supplementary notes if present
-    if (supplementaryNotes.vocabularyNotes.length > 0 && !ctx.group.vocabularyNotes) {
+    // Without a source link, keep document-level notes in the supplementary section.
+    if (groupContexts.length === 1 && supplementaryNotes.vocabularyNotes.length > 0 && !ctx.group.vocabularyNotes) {
       ctx.group.vocabularyNotes = supplementaryNotes.vocabularyNotes.join("\n");
     }
-    if (supplementaryNotes.translations.length > 0 && !ctx.group.vietnameseTranslation) {
+    if (groupContexts.length === 1 && supplementaryNotes.translations.length > 0 && !ctx.group.vietnameseTranslation) {
       ctx.group.vietnameseTranslation = supplementaryNotes.translations.join("\n");
     }
   }
 
-  // Sort questionBuilders cleanly preserving group + original blank sequence where applicable
-  questionBuilders.sort((a, b) => {
-    const aNum = a.originalQuestionNumber ?? a.questionNumber ?? Number.MAX_SAFE_INTEGER;
-    const bNum = b.originalQuestionNumber ?? b.questionNumber ?? Number.MAX_SAFE_INTEGER;
-    if (a.readingGroupTempId && a.readingGroupTempId === b.readingGroupTempId && aNum !== bNum) {
-      return aNum - bNum;
-    }
-    return 0;
-  });
+  questionBuilders.sort((a, b) => a.blockStart - b.blockStart);
 
-  // Check duplicate original question numbers
-  const numberCounts = new Map<number, number>();
+  const numberScopes = new Map<string, number>();
+  const documentNumbers = new Map<number, number>();
+  const numberScope = (qb: QuestionBuilder) =>
+    `${qb.readingGroupTempId ?? qb.sectionId}:${qb.originalQuestionNumber}`;
   for (const qb of questionBuilders) {
-    const num = qb.originalQuestionNumber ?? qb.questionNumber;
-    if (typeof num === "number") {
-      numberCounts.set(num, (numberCounts.get(num) ?? 0) + 1);
-    }
+    const num = qb.originalQuestionNumber;
+    if (typeof num !== "number") continue;
+    const scope = numberScope(qb);
+    numberScopes.set(scope, (numberScopes.get(scope) ?? 0) + 1);
+    documentNumbers.set(num, (documentNumbers.get(num) ?? 0) + 1);
   }
+  const duplicateNumbers = new Set<number>();
 
   // Stage 4: Finalize Structured Questions & Answer Keys & Explanations
-  const questions: ParsedStructuredQuestion[] = questionBuilders.map((qb) => {
-    const builtPrompt = buildRichTextFromBlocks(qb.promptBlocks);
+  const questions: ParsedStructuredQuestion[] = questionBuilders.map((qb, index) => {
+    const extractedPrompt = buildRichTextFromBlocks(qb.promptBlocks);
+    const builtPrompt = /[\p{L}\p{N}\p{S}]/u.test(extractedPrompt.text) || extractedPrompt.images.length
+      ? extractedPrompt
+      : { ...extractedPrompt, text: qb.originalLabel, doc: makeSimpleDoc(qb.originalLabel) };
     const builtExp =
       qb.explanationBlocks.length > 0
-        ? buildRichTextFromBlocks(qb.explanationBlocks)
+        ? buildRichTextFromBlocks(qb.explanationBlocks, true)
         : null;
 
-    const totalOpts = qb.optionBlocks.length;
-    const coloredOpts = qb.optionBlocks.filter((o) => o.formatSignal.isColored);
-    const highlightedOpts = qb.optionBlocks.filter((o) => o.formatSignal.isHighlighted);
-    const boldUnderlineOpts = qb.optionBlocks.filter(
-      (o) => o.formatSignal.isBoldAndUnderlined
-    );
+    const marked = settings.extractAnswerKeys && formatting?.answerColorEnabled !== false
+      ? qb.optionBlocks.filter((option) => option.runs.some((run, runIndex) =>
+          runIndex < (option.answerMarkRunLimit ?? option.runs.length) &&
+          /[\p{L}\p{N}\p{S}]/u.test(run.text) &&
+          colorMatches(run, answerPattern, formatting?.answerColorSource)))
+      : [];
+    const selectMultiple = /select (?:all|multiple)|choose (?:all|multiple)|chọn (?:tất cả|nhiều)/iu.test(builtPrompt.text);
+    const formatSource = marked.length
+      ? formatting?.answerColorSource === "font" ? "font_color" : "background_highlight"
+      : null;
+    const formatDetectedLabels = marked.map((option) => option.label);
 
-    const formatDetectedLabels: string[] = [];
-    let formatSource: string | null = null;
-
-    if (totalOpts >= 2) {
-      if (coloredOpts.length > 0 && coloredOpts.length < totalOpts) {
-        formatDetectedLabels.push(...coloredOpts.map((o) => o.label));
-        formatSource = "color_highlight";
-      } else if (highlightedOpts.length > 0 && highlightedOpts.length < totalOpts) {
-        formatDetectedLabels.push(...highlightedOpts.map((o) => o.label));
-        formatSource = "background_highlight";
-      } else if (boldUnderlineOpts.length > 0 && boldUnderlineOpts.length < totalOpts) {
-        formatDetectedLabels.push(...boldUnderlineOpts.map((o) => o.label));
-        formatSource = "bold_underline";
-      }
-    }
-
-    const starredLabels = qb.optionBlocks.filter((o) => o.starred).map((o) => o.label);
+    const starredLabels = qb.optionBlocks.filter((o) => settings.extractAnswerKeys && allowExplicitKeys && o.starred).map((o) => o.label);
     const inlineLabels =
       qb.inlineAnswerLabels.length > 0
         ? qb.inlineAnswerLabels
@@ -1550,12 +1487,16 @@ export function analyzeStructuredDocument(
           : formatSource;
 
     const lookupNum = qb.originalQuestionNumber ?? qb.questionNumber;
+    const uniqueOriginal = lookupNum != null && documentNumbers.get(lookupNum) === 1;
     const trailingLabels =
-      lookupNum && trailingAnswers.has(lookupNum)
+      allowExplicitKeys && lookupNum && uniqueOriginal && trailingAnswers.has(lookupNum)
         ? trailingAnswers.get(lookupNum)!
         : [];
 
     const qWarnings: string[] = [...qb.extraWarnings];
+    if (lookupNum && !uniqueOriginal && ((allowExplicitKeys && trailingAnswers.has(lookupNum)) || trailingSolutions.has(lookupNum))) {
+      qWarnings.push("Không thể gán đáp án hoặc lời giải cuối tài liệu vì số gốc xuất hiện ở nhiều vị trí.");
+    }
     let resolvedLabels: string[] = [];
     let detectedSource: string | null = null;
 
@@ -1574,9 +1515,23 @@ export function analyzeStructuredDocument(
     } else if (inlineLabels.length > 0) {
       resolvedLabels = inlineLabels;
       detectedSource = inlineSource;
-    } else if (trailingLabels.length > 0) {
+    } else if (trailingLabels.length > 0 && allowExplicitKeys) {
       resolvedLabels = trailingLabels;
       detectedSource = "trailing_answer_table";
+    }
+
+    const isTrueFalse = qb.optionBlocks.length === 2 &&
+      qb.optionBlocks.some((option) => /^(đúng|true)$/i.test(option.contentText)) &&
+      qb.optionBlocks.some((option) => /^(sai|false)$/i.test(option.contentText));
+    if ((resolvedLabels.length > 1 || marked.length > 1) && (!selectMultiple || isTrueFalse)) {
+      qWarnings.push("MULTIPLE_CORRECT_ANSWERS: Có nhiều đáp án đánh dấu trong câu chọn một phương án.");
+      resolvedLabels = [];
+      detectedSource = "conflict";
+    }
+    if (new Set(qb.optionBlocks.map((option) => option.label)).size !== qb.optionBlocks.length) {
+      qWarnings.push("DUPLICATE_OPTION_LABEL: Câu hỏi có nhãn phương án trùng.");
+      resolvedLabels = [];
+      detectedSource = "conflict";
     }
 
     // Link trailing solution by original question number
@@ -1586,8 +1541,8 @@ export function analyzeStructuredDocument(
     let expSource = qb.explanationSource;
     let expConfidence = qb.explanationConfidence;
 
-    if (!expText && lookupNum && trailingSolutions.has(lookupNum)) {
-      const tBuilt = buildRichTextFromBlocks(trailingSolutions.get(lookupNum)!);
+    if (!builtExp && uniqueOriginal && lookupNum && trailingSolutions.has(lookupNum)) {
+      const tBuilt = buildRichTextFromBlocks(trailingSolutions.get(lookupNum)!, true);
       expContent = tBuilt.doc;
       expText = tBuilt.text;
       expMedia = tBuilt.images;
@@ -1596,13 +1551,22 @@ export function analyzeStructuredDocument(
     }
 
     const correctSet = new Set(resolvedLabels);
-    const options: ParsedStructuredOption[] = qb.optionBlocks.map((ob) => ({
+    const options: ParsedStructuredOption[] = qb.optionBlocks.map((ob, optionIndex) => ({
+      id: `${qb.tempId}-option-${optionIndex + 1}`,
       label: ob.label,
-      contentJson: makeSimpleDoc(ob.contentText),
+      contentJson: buildRichTextFromBlocks([{
+        ...ob.block,
+        kind: "paragraph",
+        rawText: ob.contentText,
+        runs: optionContentRuns(ob.runs, ob.label, ob.contentText),
+        images: ob.block.kind === "table" || qb.promptBlocks.some((block) => block.blockIndex === ob.block.blockIndex)
+          ? []
+          : ob.block.images,
+      }]).doc,
       contentText: ob.contentText,
       isCorrect: correctSet.has(ob.label),
-      detectedByHighlightOrColor: Boolean(ob.formatSignal.reason),
-      detectionHint: ob.formatSignal.reason,
+      detectedByHighlightOrColor: marked.includes(ob),
+      detectionHint: marked.includes(ob) ? formatSource : null,
     }));
 
     let qType: ParsedStructuredQuestion["questionType"] = "single_choice";
@@ -1618,7 +1582,8 @@ export function analyzeStructuredDocument(
         builtPrompt.text
       );
 
-    if (qb.statements.length >= 2 || hasOrderingSequenceOptions) {
+    const sentenceOrdering = qb.statements.length >= 2 || hasOrderingSequenceOptions;
+    if (sentenceOrdering && options.length === 0) {
       qType = "ordering";
     } else if (options.length === 0) {
       if (isMatchingPrompt) {
@@ -1628,29 +1593,26 @@ export function analyzeStructuredDocument(
       } else {
         qType =
           builtPrompt.text.includes("___") ||
-          /\(\d{1,3}\)/.test(builtPrompt.text) ||
+          /\(\d+\)/.test(builtPrompt.text) ||
           qb.blankReference
             ? "fill_in_blank"
             : "short_answer";
       }
-    } else if (
-      options.length === 2 &&
-      options.some((o) => /^(đúng|true)$/i.test(o.contentText)) &&
-      options.some((o) => /^(sai|false)$/i.test(o.contentText))
-    ) {
+    } else if (isTrueFalse) {
       qType = "true_false";
-    } else if (resolvedLabels.length > 1) {
+    } else if (selectMultiple) {
       qType = "multiple_choice";
     }
 
-    if (typeof lookupNum === "number" && (numberCounts.get(lookupNum) ?? 0) > 1) {
-      qWarnings.push(`Trùng số thứ tự câu hỏi gốc (#${lookupNum}) trong tài liệu.`);
+    if (typeof lookupNum === "number" && (numberScopes.get(numberScope(qb)) ?? 0) > 1) {
+      duplicateNumbers.add(lookupNum);
+      qWarnings.push(`DUPLICATE_ORIGINAL_NUMBER: Trùng số thứ tự câu hỏi gốc (#${lookupNum}) trong tài liệu.`);
     }
     if (options.length > 0 && options.length < 2) {
-      qWarnings.push("Thiếu phương án trả lời đầy đủ (cần ít nhất 2 phương án).");
+      qWarnings.push("MISSING_OPTIONS: Thiếu phương án trả lời đầy đủ (cần ít nhất 2 phương án).");
     }
     if (options.length > 0 && resolvedLabels.length === 0 && detectedSource !== "conflict") {
-      qWarnings.push("Không tìm thấy đáp án đúng trong tài liệu — giữ trạng thái chưa xác định.");
+      qWarnings.push("MISSING_CORRECT_ANSWER: Không tìm thấy đáp án đúng trong tài liệu — giữ trạng thái chưa xác định.");
     }
     if (!builtPrompt.text && builtPrompt.images.length === 0) {
       qWarnings.push("Nội dung câu hỏi bị trống hoặc không đọc được.");
@@ -1682,10 +1644,15 @@ export function analyzeStructuredDocument(
     return {
       tempId: qb.tempId,
       questionNumber: qb.questionNumber,
+      displayOrder: index + 1,
+      originalLabel: qb.originalLabel,
+      sectionId: qb.sectionId,
+      correctOptionIds: options.flatMap((option) => option.isCorrect && option.id ? [option.id] : []),
       originalQuestionNumber: qb.originalQuestionNumber ?? qb.questionNumber ?? null,
       blankReference: qb.blankReference ?? null,
       paragraphReference: paragraphRef,
       questionType: qType,
+      sentenceOrdering,
       readingGroupTempId: qb.readingGroupTempId,
       promptJson: builtPrompt.doc,
       promptText: builtPrompt.text,
@@ -1712,24 +1679,9 @@ export function analyzeStructuredDocument(
     };
   });
 
-  const usedGroupIds = new Set(
-    questions.map((q) => q.readingGroupTempId).filter((id): id is string => Boolean(id))
-  );
-  const finalGroups = groupContexts
-    .map((c) => c.group)
-    .filter((g) => usedGroupIds.has(g.tempId));
-
-  // If a Reading Group was created without matched questions/options, preserve its content in unclassifiedBlocks instead of dropping it
-  for (const ctx of groupContexts) {
-    if (!usedGroupIds.has(ctx.group.tempId) && ctx.group.passageText.trim().length > 0) {
-      unclassifiedBlocks.push({
-        id: uid("uncls"),
-        rawText: ctx.group.passageText,
-        pageNumber: ctx.group.sourcePage,
-        blockIndex: 0,
-        reason: "Đoạn văn chưa có câu hỏi liên kết — giữ lại để giáo viên kiểm tra",
-      });
-    }
+  const finalGroups = groupContexts.map((context) => context.group);
+  if (unclassifiedBlocks.length) {
+    warnings.push(`UNCLASSIFIED_CONTENT: Có ${unclassifiedBlocks.length} khối nội dung cần phân loại.`);
   }
 
   if (questions.length === 0) {
@@ -1751,34 +1703,19 @@ export function analyzeStructuredDocument(
     );
   }
 
-  const duplicateNumbers = Array.from(numberCounts.entries())
-    .filter(([, count]) => count > 1)
-    .map(([num]) => num);
-
-  const validationSummary: ExtractionValidationSummary = {
-    totalQuestions: questions.length,
-    readingGroupsCount: finalGroups.length,
-    orderingQuestionsCount: questions.filter((q) => q.questionType === "ordering").length,
-    clozeQuestionsCount: questions.filter((q) => Boolean(q.blankReference)).length,
-    missingOptionsCount: questions.filter(
-      (q) =>
-        (q.questionType === "single_choice" ||
-          q.questionType === "multiple_choice" ||
-          q.questionType === "ordering") &&
-        q.options.length < 2
-    ).length,
-    duplicateNumbers,
-    unmatchedOptionSetsCount: unmatchedOptionSets.length,
-    unclassifiedBlocksCount: unclassifiedBlocks.length,
-    lowConfidenceCount: questions.filter((q) => q.extractionConfidence === "low").length,
-    warningsCount:
-      warnings.length + questions.reduce((sum, q) => sum + q.warnings.length, 0),
-  };
+  const validationSummary = summarizeExtractionValidation({
+    questions,
+    readingGroups: finalGroups,
+    duplicateNumbers: [...duplicateNumbers],
+    warnings,
+    unmatchedOptionSets,
+    unclassifiedBlocks,
+  });
 
   return {
     readingGroups: finalGroups,
     questions,
-    rawText: mainBlocks.map((b) => b.rawText).join("\n"),
+    rawText: blocks.map((b) => b.rawText).join("\n"),
     warnings,
     unmatchedOptionSets,
     unclassifiedBlocks,

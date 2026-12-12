@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   hashAssignmentPassword,
   verifyAssignmentPassword,
@@ -8,6 +8,7 @@ import {
   computeOfficialScore,
   resolveStudentResultAccess,
   shuffleQuestionsPreservingReadingGroups,
+  shuffleWithinReadingGroups,
 } from "../features/grading/exam-policies";
 
 describe("Assignment password hashing (scrypt)", () => {
@@ -59,6 +60,21 @@ describe("Question & option randomization preserving Reading Groups", () => {
 
       const rg2Start = result.indexOf("rg2_a");
       expect(result.slice(rg2Start, rg2Start + 2)).toEqual(["rg2_a", "rg2_b"]);
+    }
+  });
+
+  it("shuffles only the enabled group in its existing positions", () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const input = [
+      { id: "a1", reading_group_id: "a" }, { id: "a2", reading_group_id: "a" },
+      { id: "solo", reading_group_id: null },
+      { id: "b1", reading_group_id: "b" }, { id: "b2", reading_group_id: "b" },
+    ];
+    try {
+      expect(shuffleWithinReadingGroups(input, (id) => id === "a").map((q) => q.id))
+        .toEqual(["a2", "a1", "solo", "b1", "b2"]);
+    } finally {
+      random.mockRestore();
     }
   });
 

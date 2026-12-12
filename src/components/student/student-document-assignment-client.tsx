@@ -53,8 +53,8 @@ export interface StudentAttemptSummary {
   id: string;
   attempt_number: number;
   status: string;
-  total_score: number;
-  max_score: number;
+  total_score: number|null;
+  max_score: number|null;
   started_at: string;
   expires_at: string;
   submitted_at: string | null;

@@ -72,6 +72,11 @@ function renderNode(node: Record<string, unknown>, key: string): React.ReactNode
 
   if (type === "hardBreak") return <br key={key} />;
 
+  if (type === "audio" || type === "video") {
+    const src=(node.attrs as {src?:string}|undefined)?.src;
+    if(!src || !/^https?:\/\//i.test(src)) return null;
+    return type==="audio"?<audio key={key} controls preload="none" src={src}/>:<video key={key} className="max-h-80 max-w-full" controls preload="none" src={src}/>;
+  }
   if (type === "image") {
     const attrs = (node.attrs ?? {}) as { src?: string; alt?: string };
     if (!attrs.src) return null;

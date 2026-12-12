@@ -14,12 +14,12 @@ interface OtpCodeFormProps {
   backLabel?: string;
   description?: ReactNode;
   onVerify: (code: string) => Promise<string | void>;
-  onResend: () => Promise<string | void>;
+  onResend?: () => Promise<string | void>;
   onBack?: () => void;
   footerSlot?: ReactNode;
 }
 
-/** Shared 6-digit email OTP verification form with resend cooldown. */
+/** Shared email OTP verification form with optional resend. */
 export function OtpCodeForm({
   email,
   submitLabel = "Xác nhận mã",
@@ -70,7 +70,7 @@ export function OtpCodeForm({
   };
 
   const handleResend = async () => {
-    if (isResending || cooldown > 0) return;
+    if (!onResend || isVerifying || isResending || cooldown > 0) return;
     setError(null);
     setIsResending(true);
     try {
@@ -139,7 +139,7 @@ export function OtpCodeForm({
         <Button
           type="submit"
           className="w-full"
-          disabled={isVerifying || code.length < 6}
+          disabled={isVerifying || isResending || code.length < 6}
         >
           {isVerifying ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {submitLabel}
@@ -147,12 +147,12 @@ export function OtpCodeForm({
       </form>
 
       <div className="flex flex-col gap-2 pt-1">
-        <Button
+        {onResend ? <Button
           type="button"
           variant="outline"
           className="w-full"
           onClick={handleResend}
-          disabled={isResending || cooldown > 0}
+          disabled={isVerifying || isResending || cooldown > 0}
         >
           {isResending ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -160,10 +160,10 @@ export function OtpCodeForm({
             <RotateCw className="h-4 w-4" />
           )}
           {cooldown > 0 ? `Gửi lại mã sau ${cooldown}s` : "Gửi lại mã xác nhận"}
-        </Button>
+        </Button> : null}
 
         {onBack ? (
-          <Button type="button" variant="ghost" className="w-full" onClick={onBack}>
+          <Button type="button" variant="ghost" className="w-full" onClick={onBack} disabled={isVerifying || isResending}>
             {backLabel}
           </Button>
         ) : null}

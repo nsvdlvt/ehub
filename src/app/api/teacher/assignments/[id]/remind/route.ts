@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUserContext } from "@/lib/auth/session";
 import { canAccessAssignment, hasRole, isSchoolAdmin } from "@/lib/permissions/rbac";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function POST(
@@ -41,41 +40,31 @@ export async function POST(
       return NextResponse.json({ error: "Không tìm thấy bài thi" }, { status: 404 });
     }
 
-    const admin = createSupabaseAdminClient();
-    const dueLabel = assignment.due_at
-      ? ` (Hạn nộp: ${new Date(assignment.due_at).toLocaleString("vi-VN")})`
-      : "";
-    const { data: notif, error: notifErr } = await admin
-      .from("notifications")
-      .insert({
-        school_id: user.schoolId,
-        actor_id: user.id,
-        type: "assignment_reminder",
-        title: `Nhắc nhở: ${assignment.title}`,
-        body:
-          customMessage ||
-          `Vui lòng hoàn thành bài thi được giao "${assignment.title}"${dueLabel}.`,
-        link: `/student/assignments/${assignment.id}`,
-      })
-      .select("id")
-      .single();
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+      "teacher_send_assignment_reminder",
+      {
+        p_assignment_id: assignment.id,
+        p_student_ids: studentIds,
+        p_message: customMessage || null,
+      }
+    );
 
-    if (notifErr || !notif) {
+    if (rpcErr) {
       return NextResponse.json(
-        { error: notifErr?.message ?? "Không thể tạo lời nhắc" },
+        { error: rpcErr.message ?? "Không thể tạo lời nhắc" },
         { status: 400 }
       );
     }
 
-    await admin.from("user_notifications").insert(
-      studentIds.map((studentId) => ({
-        school_id: user.schoolId!,
-        notification_id: notif.id,
-        user_id: studentId,
-      }))
-    );
+    const parsed = (rpcRes ?? {}) as { ok?: boolean; sentCount?: number; error?: string };
+    if (!parsed.ok) {
+      return NextResponse.json(
+        { error: parsed.error ?? "Không thể tạo lời nhắc" },
+        { status: 400 }
+      );
+    }
 
-    return NextResponse.json({ sentCount: studentIds.length });
+    return NextResponse.json({ sentCount: parsed.sentCount ?? studentIds.length });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Lỗi máy chủ" },

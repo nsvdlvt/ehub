@@ -10,10 +10,7 @@ export interface HookUser {
 
 export interface HookEmailData {
   token: string;
-  token_hash: string;
-  redirect_to: string;
   email_action_type: string;
-  site_url: string;
   token_new: string;
   token_hash_new: string;
   old_email?: string;
@@ -44,8 +41,6 @@ function buildEmailLayout({
   otpCode,
   codeLabel,
   expiresNote,
-  actionUrl,
-  actionLabel,
   securityNote,
 }: {
   preheader: string;
@@ -56,8 +51,6 @@ function buildEmailLayout({
   otpCode?: string;
   codeLabel?: string;
   expiresNote?: string;
-  actionUrl?: string;
-  actionLabel?: string;
   securityNote: string;
 }): string {
   const safePreheader = escapeHtml(preheader);
@@ -68,8 +61,6 @@ function buildEmailLayout({
   const safeCode = otpCode ? escapeHtml(otpCode) : "";
   const safeCodeLabel = codeLabel ? escapeHtml(codeLabel) : "Mã xác nhận";
   const safeExpiresNote = expiresNote ? escapeHtml(expiresNote) : "";
-  const safeActionUrl = actionUrl ? escapeHtml(actionUrl) : "";
-  const safeActionLabel = actionLabel ? escapeHtml(actionLabel) : "";
   const safeSecurityNote = escapeHtml(securityNote);
 
   const otpSection = safeCode
@@ -92,18 +83,6 @@ function buildEmailLayout({
         </td>
       </tr>`
     : "";
-
-  const buttonSection =
-    safeActionUrl && safeActionLabel
-      ? `
-      <tr>
-        <td style="padding: 4px 0 20px 0; text-align: center;">
-          <a href="${safeActionUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #2563EB; color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none; padding: 12px 24px; border-radius: 10px;">
-            ${safeActionLabel}
-          </a>
-        </td>
-      </tr>`
-      : "";
 
   return `<!DOCTYPE html>
 <html lang="vi">
@@ -156,7 +135,6 @@ function buildEmailLayout({
                     </td>
                   </tr>
                   ${otpSection}
-                  ${buttonSection}
                   <tr>
                     <td style="font-size: 13px; line-height: 1.6; color: #64748B; border-top: 1px solid #F1F5F9; padding-top: 18px;">
                       ${safeSecurityNote}
@@ -183,31 +161,16 @@ function getDisplayName(user: HookUser): string {
   return name ? `Xin chào ${name},` : "Xin chào,";
 }
 
-function buildConfirmLink(
-  supabaseUrl: string,
-  tokenHash: string,
-  actionType: string,
-  redirectTo: string
-): string | undefined {
-  if (!supabaseUrl || !tokenHash) return undefined;
-  const base = supabaseUrl.replace(/\/+$/, "");
-  const params = new URLSearchParams({
-    token: tokenHash,
-    type: actionType,
-  });
-  if (redirectTo) {
-    params.set("redirect_to", redirectTo);
-  }
-  return `${base}/auth/v1/verify?${params.toString()}`;
-}
-
 export function renderAuthEmails(
   user: HookUser,
-  emailData: HookEmailData,
-  supabaseUrl: string
+  emailData: HookEmailData
 ): RenderedAuthEmail[] {
   const greeting = getDisplayName(user);
   const actionType = emailData.email_action_type;
+
+  if (["signup", "recovery", "magiclink", "invite", "reauthentication"].includes(actionType) && !emailData.token) {
+    throw new Error("Missing OTP in auth email payload.");
+  }
 
   if (actionType === "email_change") {
     const messages: RenderedAuthEmail[] = [];
@@ -223,14 +186,14 @@ export function renderAuthEmails(
           badge: "Đổi email",
           heading: "Xác nhận từ email hiện tại",
           greeting,
-          intro: `Chúng tôi nhận được yêu cầu đổi email EHub sang ${user.new_email}. Nhập mã xác nhận bên dưới để phê duyệt thay đổi từ địa chỉ email hiện tại.`,
+          intro: `Chúng tôi nhận được yêu cầu đổi email EHub sang ${user.new_email}. Mở Đăng nhập → Nhập mã từ email, chọn Xác nhận đổi địa chỉ email rồi nhập mã bên dưới để phê duyệt thay đổi từ địa chỉ email hiện tại.`,
           otpCode: emailData.token,
           codeLabel: "Mã xác nhận email hiện tại",
-          expiresNote: "Mã có hiệu lực trong 1 giờ và chỉ sử dụng được một lần.",
+          expiresNote: "Mã có hiệu lực trong thời gian giới hạn và chỉ sử dụng được một lần.",
           securityNote:
             "Nếu bạn không yêu cầu đổi địa chỉ email, vui lòng bỏ qua email này và đổi mật khẩu ngay lập tức.",
         }),
-        text: `${greeting}\n\nMã xác nhận EHub để đồng ý đổi sang ${user.new_email} là: ${emailData.token}`,
+          text: `${greeting}\n\nMã xác nhận EHub để đồng ý đổi sang ${user.new_email} là: ${emailData.token}\nMở /auth/confirm trên EHub và chọn Xác nhận đổi địa chỉ email.`,
       });
 
       messages.push({
@@ -241,19 +204,19 @@ export function renderAuthEmails(
           badge: "Đổi email",
           heading: "Xác minh địa chỉ email mới",
           greeting,
-          intro: `Nhập mã xác nhận bên dưới để hoàn tất liên kết địa chỉ ${user.new_email} với tài khoản EHub của bạn.`,
+          intro: `Mở Đăng nhập → Nhập mã từ email, chọn Xác nhận đổi địa chỉ email rồi nhập mã bên dưới để hoàn tất liên kết địa chỉ ${user.new_email} với tài khoản EHub của bạn.`,
           otpCode: emailData.token_new,
           codeLabel: "Mã xác nhận email mới",
-          expiresNote: "Mã có hiệu lực trong 1 giờ và chỉ sử dụng được một lần.",
+          expiresNote: "Mã có hiệu lực trong thời gian giới hạn và chỉ sử dụng được một lần.",
           securityNote:
             "Nếu bạn không yêu cầu liên kết email này với tài khoản EHub, bạn có thể bỏ qua thư này.",
         }),
-        text: `${greeting}\n\nMã xác nhận EHub cho địa chỉ ${user.new_email} là: ${emailData.token_new}`,
+          text: `${greeting}\n\nMã xác nhận EHub cho địa chỉ ${user.new_email} là: ${emailData.token_new}\nMở /auth/confirm trên EHub và chọn Xác nhận đổi địa chỉ email.`,
       });
       return messages;
     }
 
-    if (hasNewEmailToken || user.email) {
+    if (hasNewEmailToken) {
       const targetEmail = user.new_email || user.email;
       const code = emailData.token_new || emailData.token;
       messages.push({
@@ -264,17 +227,19 @@ export function renderAuthEmails(
           badge: "Đổi email",
           heading: "Xác minh địa chỉ email mới",
           greeting,
-          intro: `Nhập mã xác nhận bên dưới để xác nhận ${targetEmail} cho tài khoản EHub của bạn.`,
+          intro: `Mở Đăng nhập → Nhập mã từ email, chọn Xác nhận đổi địa chỉ email rồi nhập mã bên dưới để xác nhận ${targetEmail} cho tài khoản EHub của bạn.`,
           otpCode: code,
           codeLabel: "Mã xác nhận",
-          expiresNote: "Mã có hiệu lực trong 1 giờ và chỉ sử dụng được một lần.",
+          expiresNote: "Mã có hiệu lực trong thời gian giới hạn và chỉ sử dụng được một lần.",
           securityNote:
             "Nếu bạn không yêu cầu thay đổi này, bạn có thể bỏ qua email.",
         }),
-        text: `${greeting}\n\nMã xác nhận EHub của bạn là: ${code}`,
+        text: `${greeting}\n\nMã xác nhận EHub của bạn là: ${code}\nMở /auth/confirm trên EHub và chọn Xác nhận đổi địa chỉ email.`,
       });
       return messages;
     }
+
+    throw new Error("Missing email change address or OTP.");
   }
 
   switch (actionType) {
@@ -292,7 +257,7 @@ export function renderAuthEmails(
               "Chào mừng bạn đến với EHub! Hãy nhập mã xác nhận bên dưới trên màn hình đăng ký để xác thực địa chỉ email và kích hoạt không gian làm việc.",
             otpCode: emailData.token,
             codeLabel: "Mã xác nhận",
-            expiresNote: "Mã có hiệu lực trong 1 giờ và chỉ sử dụng được một lần.",
+            expiresNote: "Mã có hiệu lực trong thời gian giới hạn và chỉ sử dụng được một lần.",
             securityNote:
               "Nếu bạn không đăng ký tài khoản EHub, bạn có thể bỏ qua email này.",
           }),
@@ -314,7 +279,7 @@ export function renderAuthEmails(
               "Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản EHub của bạn. Nhập mã khôi phục bên dưới để xác minh và chọn mật khẩu mới.",
             otpCode: emailData.token,
             codeLabel: "Mã khôi phục",
-            expiresNote: "Mã có hiệu lực trong 1 giờ và chỉ sử dụng được một lần.",
+            expiresNote: "Mã có hiệu lực trong thời gian giới hạn và chỉ sử dụng được một lần.",
             securityNote:
               "Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này. Mật khẩu hiện tại vẫn giữ nguyên.",
           }),
@@ -333,24 +298,18 @@ export function renderAuthEmails(
             heading: "Mã đăng nhập EHub",
             greeting,
             intro:
-              "Sử dụng mã xác nhận bên dưới để đăng nhập vào không gian làm việc EHub của bạn.",
+              "Trên màn hình Đăng nhập EHub, chọn Nhập mã từ email và nhập mã bên dưới.",
             otpCode: emailData.token,
             codeLabel: "Mã đăng nhập",
             expiresNote: "Mã chỉ có hiệu lực trong thời gian ngắn và dùng một lần.",
             securityNote:
               "Nếu bạn không yêu cầu mã đăng nhập này, bạn có thể bỏ qua email.",
           }),
-          text: `${greeting}\n\nMã đăng nhập EHub của bạn là: ${emailData.token}`,
+          text: `${greeting}\n\nMã đăng nhập EHub của bạn là: ${emailData.token}\nMở /auth/confirm trên EHub và chọn Xác minh tài khoản hoặc đăng nhập.`,
         },
       ];
 
-    case "invite": {
-      const inviteUrl = buildConfirmLink(
-        supabaseUrl,
-        emailData.token_hash,
-        actionType,
-        emailData.redirect_to
-      );
+    case "invite":
       return [
         {
           to: user.email,
@@ -361,20 +320,15 @@ export function renderAuthEmails(
             heading: "Bạn được mời tham gia EHub",
             greeting,
             intro:
-              "Nhà trường hoặc giáo viên đã mời bạn tham gia EHub. Sử dụng nút hoặc mã bên dưới để hoàn tất thiết lập tài khoản.",
-            otpCode: emailData.token || undefined,
+              "Trên EHub, mở Đăng nhập → Nhập mã từ email, chọn Chấp nhận lời mời và nhập mã bên dưới.",
+            otpCode: emailData.token,
             codeLabel: "Mã lời mời",
-            actionUrl: inviteUrl,
-            actionLabel: "Chấp nhận lời mời",
             securityNote:
               "Nếu bạn không mong đợi lời mời này, bạn có thể bỏ qua email.",
           }),
-          text: `${greeting}\n\nBạn được mời tham gia EHub.${
-            emailData.token ? `\nMã xác nhận: ${emailData.token}` : ""
-          }${inviteUrl ? `\nLiên kết: ${inviteUrl}` : ""}`,
+          text: `${greeting}\n\nBạn được mời tham gia EHub.\nMã xác nhận: ${emailData.token}\nMở /auth/confirm trên EHub và chọn Chấp nhận lời mời.`,
         },
       ];
-    }
 
     case "reauthentication":
       return [

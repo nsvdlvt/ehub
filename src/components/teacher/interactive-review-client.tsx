@@ -1,4 +1,5 @@
 "use client";
+import {questionScore,parseDecimalToFraction,formatFractionAsDecimal as fmt,sumFractions,distributeScores} from "@/features/grading/rational";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -174,22 +175,32 @@ export function InteractiveReviewClient({
   }, [readingGroups]);
 
   const summary = useMemo(() => {
-    let totalPoints = 0;
+    const totalPoints = sumFractions(questions.map(questionScore));
     let missingPromptCount = 0;
     let missingOptionsCount = 0;
     let missingAnswerCount = 0;
+    let correctAnswerCount = 0;
+    let explanationCount = 0;
+    let reviewCount = 0;
     let duplicateOptionsCount = 0;
     let invalidPointsCount = 0;
     const typeCounts = new Map<string, number>();
-    const numCounts = new Map<number, number>();
+    const numCounts = new Map<string, number>();
 
     for (const q of questions) {
-      totalPoints += Number(q.points || 0);
+
       typeCounts.set(q.questionType, (typeCounts.get(q.questionType) ?? 0) + 1);
       if (typeof q.originalQuestionNumber === "number") {
-        numCounts.set(q.originalQuestionNumber, (numCounts.get(q.originalQuestionNumber) ?? 0) + 1);
+        const scope = `${q.readingGroupId ?? q.metadata?.sectionId ?? 0}:${q.originalQuestionNumber}`;
+        numCounts.set(scope, (numCounts.get(scope) ?? 0) + 1);
       }
       const v = validateQuestion(q);
+      if (q.options.some((option) => option.isCorrect)) correctAnswerCount += 1;
+      if (q.explanationText?.trim() || q.explanationJson) explanationCount += 1;
+      const warnings = q.metadata?.warnings;
+      if (Object.values(v).some(Boolean) || (Array.isArray(warnings) && warnings.length > 0)) {
+        reviewCount += 1;
+      }
       if (v.missingPrompt) missingPromptCount += 1;
       if (v.missingOptions) missingOptionsCount += 1;
       if (v.missingAnswer) missingAnswerCount += 1;
@@ -204,10 +215,13 @@ export function InteractiveReviewClient({
       missingPromptCount,
       missingOptionsCount,
       missingAnswerCount,
+      correctAnswerCount,
+      explanationCount,
+      reviewCount,
       duplicateOptionsCount,
       duplicateNumberCount,
       invalidPointsCount,
-      invalidTotalScore: totalPoints <= 0,
+      invalidTotalScore: BigInt(totalPoints.numerator)<=0,
       typeBreakdown: Array.from(typeCounts.entries()),
     };
   }, [questions]);
@@ -222,6 +236,19 @@ export function InteractiveReviewClient({
     updater: (q: HydratedDraftQuestion) => HydratedDraftQuestion
   ) => {
     setQuestions((prev) => prev.map((q) => (q.id === questionId ? updater(q) : q)));
+  };
+
+  const toggleCorrectOption = (questionId: string, optionIndex: number) => {
+    updateQuestion(questionId, (question) => ({
+      ...question,
+      options: question.options.map((option, index) => ({
+        ...option,
+        isCorrect: question.questionType === "multiple_choice"
+          ? index === optionIndex ? !option.isCorrect : option.isCorrect
+          : index === optionIndex && !option.isCorrect,
+      })),
+      detectedAnswerSource: "teacher_confirmed",
+    }));
   };
 
   const handleSolutionUpload = async (file: File | null) => {
@@ -303,7 +330,7 @@ export function InteractiveReviewClient({
               orderIndex: idx,
               promptJson: q.promptJson,
               promptText: q.promptText,
-              points: q.points,
+              points: q.points, exactScore:q.exactScore, scoreTarget:q.scoreTarget,locked:q.locked,weight:q.weight,
               difficulty: q.difficulty,
               options: q.options,
               answerKey: q.answerKey,
@@ -423,7 +450,7 @@ export function InteractiveReviewClient({
       {/* Main Layout: LEFT 65-70% (8 cols) | RIGHT 30-35% (4 cols) */}
       <div className="grid gap-6 lg:grid-cols-12">
         {/* LEFT PANEL */}
-        <div className="space-y-4 lg:col-span-8">
+        <div className="space-y-4 lg:col-span-6 lg:min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto">
           {/* Question Navigator Strip */}
           <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-card p-3">
             {questions.map((q, idx) => {
@@ -447,7 +474,7 @@ export function InteractiveReviewClient({
                       : "border border-border bg-background hover:bg-muted"
                   }`}
                 >
-                  <span>Câu {q.originalQuestionNumber ?? idx + 1}</span>
+                  <span>Câu {idx + 1}</span>
                   {q.readingGroupId && <BookOpen className="h-3 w-3 opacity-80" />}
                 </button>
               );
@@ -462,10 +489,7 @@ export function InteractiveReviewClient({
                     readingGroupId: currentQuestion?.readingGroupId ?? null,
                     questionType: "single_choice",
                     orderIndex: nextIdx,
-                    originalQuestionNumber:
-                      typeof currentQuestion?.originalQuestionNumber === "number"
-                        ? currentQuestion.originalQuestionNumber + 1
-                        : nextIdx + 1,
+                    originalQuestionNumber: null,
                     blankReference: null,
                     promptJson: textDoc(""),
                     promptText: "",
@@ -551,7 +575,7 @@ export function InteractiveReviewClient({
                   >
                     <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
                       <span>Câu {activeIndex + 1}</span>
-                      <span>{currentQuestion.points} điểm</span>
+                      <span>{fmt(questionScore(currentQuestion),4)} điểm</span>
                     </div>
 
                     <div className="text-base leading-relaxed text-foreground">
@@ -650,12 +674,26 @@ export function InteractiveReviewClient({
 
               {currentQuestion && (
                 <div className="space-y-4 rounded-2xl border border-border bg-card p-5">
+                  {currentQuestion.rawOcrText && (
+                    <details className="rounded-lg border border-border p-3 text-sm">
+                      <summary className="cursor-pointer font-medium">
+                        Nội dung từ tài liệu gốc{currentQuestion.sourcePage ? ` · Trang ${currentQuestion.sourcePage}` : ""}
+                      </summary>
+                      <pre className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap font-sans text-xs">
+                        {currentQuestion.rawOcrText}
+                      </pre>
+                    </details>
+                  )}
+                  {Array.isArray(currentQuestion.metadata?.warnings) && currentQuestion.metadata.warnings.length > 0 && (
+                    <ul className="list-disc space-y-1 pl-5 text-xs text-amber-700 dark:text-amber-300">
+                      {currentQuestion.metadata.warnings.filter((warning): warning is string => typeof warning === "string")
+                        .map((warning, index) => <li key={index}>{warning}</li>)}
+                    </ul>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-lg bg-muted px-2.5 py-1 text-xs font-bold">
-                        {currentQuestion.originalQuestionNumber
-                          ? `Câu ${currentQuestion.originalQuestionNumber}`
-                          : `Câu ${activeIndex + 1}`}
+                        Câu {activeIndex + 1}
                       </span>
                       {currentQuestion.blankReference && (
                         <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
@@ -673,21 +711,13 @@ export function InteractiveReviewClient({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="text-xs text-muted-foreground">Số câu gốc:</label>
-                      <input
-                        type="number"
-                        placeholder="#"
-                        value={currentQuestion.originalQuestionNumber ?? ""}
-                        onChange={(e) =>
-                          updateQuestion(currentQuestion.id, (q) => ({
-                            ...q,
-                            originalQuestionNumber: e.target.value
-                              ? Number(e.target.value)
-                              : null,
-                          }))
-                        }
-                        className="w-16 rounded-lg border border-border bg-background px-2 py-1 text-xs font-semibold"
-                      />
+                      {currentQuestion.originalQuestionNumber != null && (
+                        <span className="text-xs text-muted-foreground">
+                          Nhãn gốc {typeof currentQuestion.metadata?.originalLabel === "string"
+                            ? currentQuestion.metadata.originalLabel
+                            : currentQuestion.originalQuestionNumber}
+                        </span>
+                      )}
                       {readingGroups.length > 0 && (
                         <select
                           value={currentQuestion.readingGroupId ?? ""}
@@ -711,14 +741,15 @@ export function InteractiveReviewClient({
                       <input
                         type="number"
                         min={0.25}
-                        step={0.25}
-                        value={currentQuestion.points}
-                        onChange={(e) =>
-                          updateQuestion(currentQuestion.id, (q) => ({
-                            ...q,
-                            points: Number(e.target.value) || 1,
-                          }))
-                        }
+                        step="any" key={currentQuestion.id+":"+currentQuestion.points}
+                        defaultValue={fmt(questionScore(currentQuestion),4)}
+                        onBlur={e=>{
+                          const raw=e.target.value;
+                          const old=fmt(questionScore(currentQuestion),4);
+                          if(raw===old) return;
+                          if(!/^\d+(\.\d+)?$/.test(raw)||Number(raw)<=0||raw.length>64){e.target.value=old;return;}
+                          updateQuestion(currentQuestion.id,q=>({...q,points:Number(raw),exactScore:parseDecimalToFraction(raw)}));
+                        }}
                         className="w-16 rounded-lg border border-border bg-background px-2 py-1 text-xs font-semibold"
                       />
                       <button
@@ -802,13 +833,13 @@ export function InteractiveReviewClient({
                                 );
                                 setNotice(
                                   `Đã gán bộ phương án vào Câu ${
-                                    currentQuestion.originalQuestionNumber ?? activeIndex + 1
+                                    activeIndex + 1
                                   }.`
                                 );
                               }}
                               className="shrink-0 rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:opacity-90"
                             >
-                              Gán vào Câu {currentQuestion.originalQuestionNumber ?? activeIndex + 1}
+                              Gán vào Câu {activeIndex + 1}
                             </button>
                           </div>
                         ))}
@@ -857,7 +888,7 @@ export function InteractiveReviewClient({
                                 label: String.fromCharCode(65 + q.options.length),
                                 contentJson: textDoc(""),
                                 contentText: "",
-                                isCorrect: q.options.length === 0,
+                                isCorrect: false,
                               },
                             ],
                           }))
@@ -885,18 +916,7 @@ export function InteractiveReviewClient({
                           }
                           name={`rev-ans-${currentQuestion.id}`}
                           checked={opt.isCorrect}
-                          onChange={() =>
-                            updateQuestion(currentQuestion.id, (q) => ({
-                              ...q,
-                              options: q.options.map((o, i) => {
-                                if (q.questionType === "multiple_choice") {
-                                  return i === oIdx ? { ...o, isCorrect: !o.isCorrect } : o;
-                                }
-                                return { ...o, isCorrect: i === oIdx };
-                              }),
-                              detectedAnswerSource: "teacher_confirmed",
-                            }))
-                          }
+                          onChange={() => toggleCorrectOption(currentQuestion.id, oIdx)}
                           className="h-4 w-4 accent-blue-600"
                         />
                         <span className="w-6 text-xs font-bold">{opt.label}.</span>
@@ -922,7 +942,7 @@ export function InteractiveReviewClient({
                         />
                         {opt.isCorrect && (
                           <span className="shrink-0 rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white">
-                            Đáp án đúng
+                            ✓ Đáp án đúng
                           </span>
                         )}
                       </div>
@@ -930,10 +950,10 @@ export function InteractiveReviewClient({
                   </div>
 
                   {/* Light-yellow Detailed Explanation Editor */}
-                  <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/70 p-3.5 dark:border-amber-800 dark:bg-amber-950/20">
+                  <div id="review-explanation" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/70 p-3.5 dark:border-amber-800 dark:bg-amber-950/20">
                     <div className="flex items-center justify-between">
                       <span className="rounded bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950 dark:bg-amber-800 dark:text-amber-100">
-                        Lời giải chi tiết
+                        Giải thích
                       </span>
                       <span className="text-[11px] text-amber-900/70 dark:text-amber-300">
                         Không tự hiển thị cho học sinh trước khi được phép công bố
@@ -946,7 +966,7 @@ export function InteractiveReviewClient({
                       onChange={(doc, text) =>
                         updateQuestion(currentQuestion.id, (q) => ({
                           ...q,
-                          explanationJson: text.trim() ? doc : null,
+                          explanationJson: text.trim() || doc.content?.some((node) => node.type !== "paragraph") ? doc : null,
                           explanationText: text,
                         }))
                       }
@@ -960,7 +980,7 @@ export function InteractiveReviewClient({
         </div>
 
         {/* RIGHT PANEL (30-35%, 4 cols) */}
-        <aside className="space-y-4 rounded-2xl border border-border bg-card p-5 lg:col-span-4">
+        <aside className="space-y-4 rounded-2xl border border-border bg-card p-5 lg:col-span-6 lg:min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto">
           <div className="space-y-3 border-b border-border pb-4">
             <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
               Thông tin &amp; Cấu hình bài tập
@@ -1052,7 +1072,15 @@ export function InteractiveReviewClient({
             <div className="rounded-xl border border-border bg-muted/20 p-3">
               <p className="text-muted-foreground">Tổng điểm</p>
               <p className="mt-0.5 text-lg font-bold text-foreground">
-                {summary.totalPoints}
+                {fmt(summary.totalPoints)}
+                <button type="button" className="ml-2 text-xs text-primary" onClick={()=>{
+                  const raw=window.prompt("Tổng điểm cần chia",fmt(summary.totalPoints));
+                  if(!raw) return;
+                  try {
+                    const scores=distributeScores(parseDecimalToFraction(raw),questions);
+                    setQuestions(questions.map((q,i)=>({...q,exactScore:scores[i],scoreTarget:raw,points:Number(fmt(scores[i],10))})));
+                  } catch {window.alert("Không thể chia điểm, kiểm tra lại tổng điểm.");}
+                }}>Chia điểm</button>
               </p>
             </div>
           </div>
@@ -1124,6 +1152,46 @@ export function InteractiveReviewClient({
                   </span>
                 ))}
               </div>
+            </div>
+          )}
+
+          <dl className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/20 p-3 text-xs">
+            {[
+              ["Đề bài chung", readingGroups.length],
+              ["Có đáp án được chọn", summary.correctAnswerCount],
+              ["Thiếu đáp án", summary.missingAnswerCount],
+              ["Có giải thích", summary.explanationCount],
+              ["Cần kiểm tra", summary.reviewCount],
+              ["Khối chưa phân loại", unclassifiedBlocks.length],
+            ].map(([label, count]) => (
+              <div key={label} className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="font-semibold">{count}</dd>
+              </div>
+            ))}
+          </dl>
+
+          {currentQuestion && (
+            <div className="space-y-2 rounded-xl border border-border p-3 text-xs">
+              <p className="font-semibold">Đáp án câu đang xem</p>
+              <div className="flex flex-wrap gap-2">
+                {currentQuestion.options.map((option, index) => (
+                  <button
+                    key={option.id ?? index}
+                    type="button"
+                    aria-pressed={option.isCorrect}
+                    onClick={() => toggleCorrectOption(currentQuestion.id, index)}
+                    className={`rounded-md border px-2 py-1 ${option.isCorrect
+                      ? "border-blue-400 bg-blue-50 font-semibold text-blue-900 dark:bg-blue-950 dark:text-blue-100"
+                      : "border-border"}`}
+                  >
+                    {option.isCorrect ? "✓ " : ""}{option.label}
+                  </button>
+                ))}
+              </div>
+              <a href="#review-explanation" className="text-primary hover:underline">
+                {currentQuestion.explanationJson || currentQuestion.explanationText ? "Sửa giải thích" : "Thêm giải thích"}
+              </a>
             </div>
           )}
 

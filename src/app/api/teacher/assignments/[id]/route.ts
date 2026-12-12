@@ -21,6 +21,22 @@ export async function PATCH(
     const body = await request.json();
     const updates: Record<string, unknown> = {};
 
+    if ("folder" in body) {
+      if (typeof body.folder !== "string" || body.folder.trim().length > 80) {
+        return NextResponse.json({ error: "Tên thư mục không hợp lệ" }, { status: 400 });
+      }
+      updates.folder_name = body.folder.trim() || null;
+    }
+
+    if ("title" in body) {
+      if (typeof body.title !== "string" || !body.title.trim() || body.title.trim().length > 250 ||
+          typeof body.instructions !== "string" || body.instructions.length > 20000) {
+        return NextResponse.json({ error: "Tên hoặc hướng dẫn không hợp lệ" }, { status: 400 });
+      }
+      updates.title = body.title.trim();
+      updates.instructions = body.instructions;
+    }
+
     if (
       typeof body.status === "string" &&
       ["draft", "published", "closed", "archived"].includes(body.status)
@@ -39,7 +55,11 @@ export async function PATCH(
       updates.allow_resubmission = body.allowResubmission;
       if (body.allowResubmission && typeof body.maxAttempts !== "number") {
         // Ensure max_attempts is at least 2 when enabling resubmission
-        updates.max_attempts = 3;
+        const client = await createSupabaseServerClient();
+        const { data: current, error } = await client.from("assignments")
+          .select("max_attempts").eq("id", id).eq("school_id", user.schoolId).single();
+        if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+        if (current.max_attempts === 1) updates.max_attempts = 2;
       }
     }
 
@@ -53,7 +73,7 @@ export async function PATCH(
       .update(updates)
       .eq("id", id)
       .eq("school_id", user.schoolId)
-      .select("*")
+      .select("id, title, status, results_released, allow_resubmission, max_attempts")
       .single();
 
     if (error) {

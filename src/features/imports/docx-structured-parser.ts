@@ -86,21 +86,82 @@ function isNonDefaultColor(hex: string | null | undefined): boolean {
   return /^[0-9A-F]{6}$/.test(clean);
 }
 
+function xmlProperties(xml: string, tag: string): string {
+  return xml.match(new RegExp(`<w:${tag}\\b[^>]*>([\\s\\S]*?)<\\/w:${tag}>`))?.[1] ?? "";
+}
+
+function xmlProperty(xml: string, tag: string, attribute = "val"): string | undefined {
+  return xml.match(new RegExp(`<w:${tag}\\b[^>]*\\bw:${attribute}="([^"]+)"`))?.[1];
+}
+
+function readDocumentStyles(xml: string) {
+  const styles = new Map<string, string>();
+  let defaultParagraph = "";
+  for (const match of xml.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const id = match[1].match(/\bw:styleId="([^"]+)"/)?.[1];
+    if (!id) continue;
+    styles.set(id, match[2]);
+    if (/\bw:type="paragraph"/.test(match[1]) && /\bw:default="(?:1|true)"/.test(match[1])) {
+      defaultParagraph = id;
+    }
+  }
+  const defaults = xmlProperties(xml, "docDefaults");
+  return {
+    defaultParagraph,
+    defaultRunProperties: xmlProperties(xmlProperties(defaults, "rPrDefault"), "rPr"),
+    defaultParagraphProperties: xmlProperties(xmlProperties(defaults, "pPrDefault"), "pPr"),
+    resolve(id: string, propertyTag: string) {
+      const properties: string[] = [];
+      const visited = new Set<string>();
+      while (id && !visited.has(id)) {
+        visited.add(id);
+        const style = styles.get(id) ?? "";
+        properties.push(xmlProperties(style, propertyTag));
+        id = xmlProperty(style, "basedOn") ?? "";
+      }
+      return properties.join("");
+    },
+  };
+}
+
+function readListTypes(xml: string) {
+  const formats = new Map<string, "orderedList" | "bulletList">();
+  for (const definition of xml.matchAll(/<w:abstractNum\b[^>]*w:abstractNumId="([^"]+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/g)) {
+    const format = xmlProperty(definition[2], "numFmt");
+    if (format && format !== "none") {
+      formats.set(definition[1], format === "bullet" ? "bulletList" : "orderedList");
+    }
+  }
+  const lists = new Map<string, "orderedList" | "bulletList">();
+  for (const instance of xml.matchAll(/<w:num\b[^>]*w:numId="([^"]+)"[^>]*>([\s\S]*?)<\/w:num>/g)) {
+    const type = formats.get(xmlProperty(instance[2], "abstractNumId") ?? "");
+    if (type) lists.set(instance[1], type);
+  }
+  return lists;
+}
+
 function parseParagraphXml(
   pXml: string,
   relsMap: Map<string, string>,
   mediaDataMap: Map<string, DocumentImageAsset>,
   extractImages: boolean,
   detectMath: boolean,
-  pageNumber: number
+  pageNumber: number,
+  styles: ReturnType<typeof readDocumentStyles>,
+  lists: ReturnType<typeof readListTypes>,
+  cellShading?: string
 ): NormalizedDocumentBlock | null {
   const runs: DocumentRunStyle[] = [];
   const images: DocumentImageAsset[] = [];
 
-  const pPrMatch = pXml.match(/<w:pPr>([\s\S]*?)<\/w:pPr>/);
-  const pPr = pPrMatch ? pPrMatch[1] : "";
-  const styleMatch = pPr.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/);
-  const styleName = styleMatch?.[1] ?? null;
+  const pPr = xmlProperties(pXml, "pPr");
+  const styleName = xmlProperty(pPr, "pStyle") ?? null;
+  const styleId = styleName ?? styles.defaultParagraph;
+  const paragraphProperties = pPr + styles.resolve(styleId, "pPr") + styles.defaultParagraphProperties;
+  const inheritedRunProperties = styles.resolve(styleId, "rPr") + styles.defaultRunProperties;
+  const paragraphShading = xmlProperty(paragraphProperties, "shd", "fill") ?? cellShading;
+  const normalizedShading = (fill: string | undefined) => fill && isNonDefaultColor(fill) ? `#${fill.toUpperCase()}` : null;
+  const paragraphBackground = { shading: normalizedShading(paragraphShading) };
   const jcMatch = pPr.match(/<w:jc\b[^>]*w:val="([^"]+)"/);
   const rawJc = jcMatch?.[1]?.toLowerCase() ?? null;
   const alignment: NormalizedDocumentBlock["alignment"] =
@@ -111,7 +172,8 @@ function parseParagraphXml(
         : null;
   const indMatch = pPr.match(/<w:ind\b[^>]*w:left="(\d+)"/);
   const indentLeftTwips = indMatch ? Number(indMatch[1]) : null;
-  const isListItem = /<w:numPr>/.test(pPr);
+  const listId = xmlProperty(xmlProperties(paragraphProperties, "numPr"), "numId");
+  const isListItem = Boolean(listId && listId !== "0");
   const ilvlMatch = pPr.match(/<w:ilvl\b[^>]*w:val="(\d+)"/);
   const listLevel = ilvlMatch ? Number(ilvlMatch[1]) : null;
 
@@ -123,15 +185,16 @@ function parseParagraphXml(
       if (detectMath) {
         const latex = convertOmmlToLatex(token);
         if (latex) {
-          runs.push({ text: latex, isMath: true });
+          runs.push({ text: latex, isMath: true, ...paragraphBackground });
         }
       } else {
         const plain = getTagText(token, "m:t");
-        if (plain) runs.push({ text: plain });
+        if (plain) runs.push({ text: plain, ...paragraphBackground });
       }
       continue;
     }
 
+    const imageCount = images.length;
     // Extract images inside <w:drawing> / <a:blip r:embed="rId..."/>
     if (extractImages) {
       for (const imgMatch of token.matchAll(/r:embed="([^"]+)"/g)) {
@@ -145,18 +208,18 @@ function parseParagraphXml(
       }
     }
 
-    const rPrMatch = token.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
-    const rPr = rPrMatch ? rPrMatch[1] : "";
+    const rPr = xmlProperties(token, "rPr");
+    const runStyle = xmlProperty(rPr, "rStyle") ?? "";
+    const effectiveRunProperties = rPr + styles.resolve(runStyle, "rPr") + inheritedRunProperties;
 
     const bold = /<w:b(?:\s+w:val="(?:true|1)")?\s*\/>|<w:b\b(?![^>]*w:val="(?:false|0)")/.test(rPr);
     const italic = /<w:i(?:\s+w:val="(?:true|1)")?\s*\/>|<w:i\b(?![^>]*w:val="(?:false|0)")/.test(rPr);
     const underline = /<w:u\b(?![^>]*w:val="none")/.test(rPr);
-    const colorMatch = rPr.match(/<w:color\b[^>]*w:val="([^"]+)"/);
-    const colorHex = colorMatch && isNonDefaultColor(colorMatch[1]) ? colorMatch[1].toUpperCase() : null;
-    const hlMatch = rPr.match(/<w:highlight\b[^>]*w:val="([^"]+)"/);
-    const shdMatch = rPr.match(/<w:shd\b[^>]*w:fill="([^"]+)"/);
-    const shdVal = shdMatch && isNonDefaultColor(shdMatch[1]) ? `#${shdMatch[1].toUpperCase()}` : null;
-    const highlight = hlMatch && hlMatch[1] !== "none" ? hlMatch[1].toLowerCase() : shdVal;
+    const fontColor = xmlProperty(effectiveRunProperties, "color");
+    const colorHex = fontColor && isNonDefaultColor(fontColor) ? fontColor.toUpperCase() : null;
+    const highlightValue = xmlProperty(effectiveRunProperties, "highlight")?.toLowerCase();
+    const highlight = highlightValue === "none" ? null : highlightValue ?? null;
+    const shdVal = normalizedShading(xmlProperty(effectiveRunProperties, "shd", "fill") ?? paragraphShading);
     const vertMatch = rPr.match(/<w:vertAlign\b[^>]*w:val="([^"]+)"/);
     const superscript = vertMatch?.[1] === "superscript";
     const subscript = vertMatch?.[1] === "subscript";
@@ -169,7 +232,7 @@ function parseParagraphXml(
     for (const tp of token.matchAll(textPieceRe)) {
       const piece = tp[1];
       if (piece.startsWith("<w:tab")) {
-        textBuf += "  ";
+        textBuf += "\t";
       } else if (piece.startsWith("<w:br")) {
         if (!/w:type="page"/.test(piece)) {
           textBuf += "\n";
@@ -180,7 +243,7 @@ function parseParagraphXml(
       }
     }
 
-    if (textBuf) {
+    if (textBuf || images.length > imageCount) {
       let normalizedText = textBuf;
       if (detectMath && superscript && textBuf.trim()) {
         normalizedText = `$^{${textBuf.trim()}}$`;
@@ -196,13 +259,14 @@ function parseParagraphXml(
         subscript,
         colorHex,
         highlight,
+        shading: shdVal,
         fontSizePt,
       });
     }
   }
 
-  const rawText = runs.map((r) => r.text).join("").trim();
-  if (!rawText && images.length === 0) return null;
+  const rawText = runs.map((r) => r.text).join("");
+  if (!rawText.trim() && images.length === 0) return null;
 
   const fontSizes = runs
     .map((r) => r.fontSizePt)
@@ -220,6 +284,8 @@ function parseParagraphXml(
     indentLeftTwips,
     isListItem,
     listLevel,
+    listId,
+    listType: listId ? lists.get(listId) : undefined,
     fontSizePt: blockFontSize,
   };
 }
@@ -238,6 +304,8 @@ export async function parseDocxToBlocks(
   }
 
   const docXml = await docFile.async("string");
+  const styles = readDocumentStyles(await zip.file("word/styles.xml")?.async("string") ?? "");
+  const lists = readListTypes(await zip.file("word/numbering.xml")?.async("string") ?? "");
   const relsFile = zip.file("word/_rels/document.xml.rels");
   const relsMap = new Map<string, string>();
   const mediaDataMap = new Map<string, DocumentImageAsset>();
@@ -283,12 +351,14 @@ export async function parseDocxToBlocks(
       if (blocks.length > 0) currentPage += 1;
     }
     if (chunk.startsWith("<w:tbl")) {
+      const tableImages: DocumentImageAsset[] = [];
       const tableRows: string[][] = [];
       const tableStyledRows: TableCellData[][] = [];
       for (const tr of chunk.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)) {
         const rowCells: string[] = [];
         const styledCells: TableCellData[] = [];
         for (const tc of tr[0].matchAll(/<w:tc\b[\s\S]*?<\/w:tc>/g)) {
+          const cellShading = xmlProperty(xmlProperties(tc[0], "tcPr"), "shd", "fill");
           const cellPars: string[] = [];
           const cellRuns: DocumentRunStyle[] = [];
           for (const cp of tc[0].matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)) {
@@ -296,26 +366,30 @@ export async function parseDocxToBlocks(
               cp[0],
               relsMap,
               mediaDataMap,
-              false,
+              extractImagesAndTables,
               detectMath,
-              currentPage
+              currentPage,
+              styles,
+              lists,
+              cellShading
             );
+            if (pBlock) tableImages.push(...pBlock.images);
             if (pBlock?.rawText) {
               if (cellRuns.length > 0) cellRuns.push({ text: "\n" });
               cellPars.push(pBlock.rawText);
               cellRuns.push(...pBlock.runs);
             }
           }
-          const joined = cellPars.join("\n").trim();
+          const joined = cellPars.join("\n");
           rowCells.push(joined);
           styledCells.push({ text: joined, runs: cellRuns });
         }
-        if (rowCells.some(Boolean)) {
+        if (rowCells.some((cell) => cell.trim())) {
           tableRows.push(rowCells);
           tableStyledRows.push(styledCells);
         }
       }
-      if (tableRows.length > 0) {
+      if (tableRows.length > 0 || tableImages.length > 0) {
         const rawText = tableRows.map((r) => r.join(" | ")).join("\n");
         if (extractImagesAndTables) {
           blocks.push({
@@ -324,7 +398,7 @@ export async function parseDocxToBlocks(
             pageNumber: currentPage,
             rawText,
             runs: [{ text: rawText }],
-            images: [],
+            images: tableImages,
             tableRows,
             tableStyledRows,
           });
@@ -348,7 +422,9 @@ export async function parseDocxToBlocks(
         mediaDataMap,
         extractImagesAndTables,
         detectMath,
-        currentPage
+        currentPage,
+        styles,
+        lists
       );
       if (parsedP) {
         parsedP.blockIndex = blocks.length;

@@ -3,6 +3,7 @@ import { canAccessClass } from "@/lib/permissions/rbac";
 import { isUuid } from "@/lib/classes/code";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ClassSidebarContext } from "@/lib/navigation/nav-items";
+import { loadClassTeacherDisplay } from "@/lib/classes/teacher-display";
 import type { AuthenticatedUserContext } from "@/types/database";
 
 export async function resolveClassByParam(
@@ -128,6 +129,7 @@ export async function loadTeacherClassMeta(
         code: cls.code,
         subjectLabel,
         schoolYearLabel,
+        ...(await loadClassTeacherDisplay(cls.id)),
         backHref: "/teacher/classes",
       },
     },
@@ -233,6 +235,7 @@ export async function loadStudentClassMeta(
         code: cls.code,
         subjectLabel,
         schoolYearLabel,
+        ...(await loadClassTeacherDisplay(cls.id)),
         backHref: "/student/classes",
       },
     },

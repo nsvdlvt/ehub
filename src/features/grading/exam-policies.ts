@@ -1,10 +1,11 @@
+import {officialScore,parseDecimalToFraction,formatFractionAsDecimal} from "./rational";
 export type ScoringMethod = "highest" | "latest" | "first" | "average";
 export type StudentResultPermission =
   | "none"
   | "score_only"
   | "score_and_answers"
   | "score_answers_and_explanations";
-export type ResultReleaseMode = "immediate" | "after_teacher_release" | "scheduled";
+export type ResultReleaseMode = "after_deadline" | "immediate" | "after_teacher_release" | "scheduled";
 
 /**
  * Computes official student assignment score from ordered completed attempt scores (earliest -> latest).
@@ -14,19 +15,7 @@ export function computeOfficialScore(
   method: ScoringMethod
 ): number | null {
   if (orderedAttemptScores.length === 0) return null;
-  switch (method) {
-    case "first":
-      return orderedAttemptScores[0];
-    case "latest":
-      return orderedAttemptScores[orderedAttemptScores.length - 1];
-    case "average": {
-      const sum = orderedAttemptScores.reduce((acc, s) => acc + s, 0);
-      return Number((sum / orderedAttemptScores.length).toFixed(2));
-    }
-    case "highest":
-    default:
-      return Math.max(...orderedAttemptScores);
-  }
+  return Number(formatFractionAsDecimal(officialScore(orderedAttemptScores.map(s=>parseDecimalToFraction(String(s))),method)));
 }
 
 function shuffleInPlace<T>(arr: T[]): T[] {
@@ -82,6 +71,26 @@ export function buildOptionOrderMap(
   return map;
 }
 
+export function shuffleWithinReadingGroups<T extends { id: string; reading_group_id: string | null }>(
+  questions: T[],
+  shouldShuffle: (groupId: string) => boolean
+): T[] {
+  const groups = new Map<string, T[]>();
+  for (const question of questions) {
+    const id = question.reading_group_id;
+    if (!id || !shouldShuffle(id)) continue;
+    const group = groups.get(id) ?? [];
+    group.push(question);
+    groups.set(id, group);
+  }
+  const shuffled = new Map(
+    Array.from(groups, ([id, members]) => [id, shuffleInPlace(members).values()])
+  );
+  return questions.map((question) => question.reading_group_id
+    ? shuffled.get(question.reading_group_id)?.next().value ?? question
+    : question);
+}
+
 export interface StudentResultAccessPolicy {
   student_result_permission?: StudentResultPermission | null;
   result_release_mode?: ResultReleaseMode | null;
@@ -99,6 +108,7 @@ export function isResultReleasedNow(
   if (policy.results_released) return true;
 
   const mode = policy.result_release_mode;
+  if (mode === "after_deadline") return Boolean(policy.due_at && new Date(policy.due_at)<=now);
   if (mode === "immediate") return true;
   if (mode === "after_teacher_release") return false;
   if (mode === "scheduled") {

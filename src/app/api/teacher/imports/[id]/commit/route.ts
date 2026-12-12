@@ -23,6 +23,7 @@ const commitSchema = z.object({
             })
           )
           .default([]),
+        explanation_json: z.record(z.string(), z.unknown()).nullable().optional(),
         answer_key: z.record(z.string(), z.unknown()).optional(),
       })
     )
@@ -130,6 +131,7 @@ export async function POST(
           order_index: idx,
           prompt_json: makeDoc(q.prompt_text),
           prompt_text: q.prompt_text,
+          explanation_json: q.explanation_json ?? null,
           answer_key: q.answer_key ?? {},
           points: q.points,
           difficulty: "medium",

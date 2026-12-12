@@ -25,11 +25,13 @@ export default async function TeacherGradingQueuePage() {
 
   const { data: teacherAssignments } = await supabase
     .from("assignments")
-    .select("id, title")
+    .select("id, title, assignment_mode, exam_version_id")
     .eq("school_id", user.schoolId!)
     .eq("teacher_id", user.id);
 
-  const assignmentIds = (teacherAssignments ?? []).map((a) => a.id);
+  const versions=(teacherAssignments??[]).map(a=>a.exam_version_id).filter(Boolean);
+  const {data:manual}=versions.length?await supabase.from("questions").select("exam_version_id").in("exam_version_id",versions).in("question_type",["essay","file_upload","short_answer"]):{data:[]};
+  const assignmentIds=(teacherAssignments??[]).filter(a=>a.assignment_mode==="original_document"||a.assignment_mode==="mixed"||manual?.some(q=>q.exam_version_id===a.exam_version_id)).map(a=>a.id);
 
   let rows: GradingQueueRow[] = [];
   if (assignmentIds.length > 0) {

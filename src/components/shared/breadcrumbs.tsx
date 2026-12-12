@@ -76,7 +76,7 @@ export function Breadcrumbs({ classLabel }: { classLabel?: string }) {
         return (
           <span key={href} className="inline-flex items-center gap-1.5">
             <ChevronRight className="h-3 w-3 opacity-60" />
-            {isLast ? (
+            {isLast || segments[idx - 1] === "create" || href === "/teacher/results" ? (
               <span className="font-medium text-foreground">{label}</span>
             ) : (
               <Link href={href} className="hover:text-foreground transition-colors">

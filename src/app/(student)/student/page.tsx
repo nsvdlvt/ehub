@@ -36,7 +36,7 @@ export default async function StudentDashboardPage() {
       supabase
         .from("exam_attempts")
         .select(
-          "id, assignment_id, status, total_score, max_score, submitted_at, expires_at, assignment:assignments(title, due_at, result_visibility, results_released)"
+          "id, assignment_id, status, total_score, max_score, submitted_at, expires_at, assignment:assignments(title, due_at, result_visibility, student_result_permission, result_release_mode, result_release_at, results_released)"
         )
         .eq("school_id", schoolId)
         .eq("student_id", user.id)
@@ -212,7 +212,7 @@ export default async function StudentDashboardPage() {
                     : att.assignment;
                   const visible = aObj
                     ? canStudentViewScore({
-                        result_visibility: aObj.result_visibility as ResultVisibilityMode,
+                        ...aObj, result_visibility: aObj.result_visibility as ResultVisibilityMode,
                         results_released: Boolean(aObj.results_released),
                         due_at: aObj.due_at,
                       })

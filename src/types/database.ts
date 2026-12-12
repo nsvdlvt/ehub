@@ -66,6 +66,7 @@ export interface AssignmentDraftFileItem {
   mimeType: string;
   fileSize: number;
   signedUrl?: string | null;
+  readingGroupId?: string | null;
   fileRole:
     | "original_document"
     | "supporting_attachment"

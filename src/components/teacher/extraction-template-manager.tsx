@@ -41,11 +41,16 @@ export function ExtractionTemplateManager({
   const [description, setDescription] = useState("");
   const [questionPatterns, setQuestionPatterns] = useState("Câu {n}.\nQuestion {n}:");
   const [sectionMarkers, setSectionMarkers] = useState("PART I\nSECTION A\nPHẦN II");
+  const [blankPatterns, setBlankPatterns] = useState("");
   const [passageHints, setPassageHints] = useState(
     "Read the following passage\nĐọc đoạn văn sau"
   );
   const [numberingStyle, setNumberingStyle] =
     useState<NonNullable<ExtractionTemplateConfig["numberingStyle"]>>("auto");
+  const [answerColor, setAnswerColor] = useState("");
+  const [answerColorSource, setAnswerColorSource] = useState<"background" | "font">("background");
+  const [explanationColor, setExplanationColor] = useState("");
+  const [explanationColorSource, setExplanationColorSource] = useState<"background" | "font">("background");
   const [answerColorEnabled, setAnswerColorEnabled] = useState(true);
   const [explanationHighlightEnabled, setExplanationHighlightEnabled] = useState(true);
   const [sampleText, setSampleText] = useState(
@@ -63,8 +68,13 @@ export function ExtractionTemplateManager({
     setDescription("");
     setQuestionPatterns("Câu {n}.\nQuestion {n}:");
     setSectionMarkers("PART I\nSECTION A\nPHẦN II");
+    setBlankPatterns("");
     setPassageHints("Read the following passage\nĐọc đoạn văn sau");
     setNumberingStyle("auto");
+    setAnswerColor("");
+    setAnswerColorSource("background");
+    setExplanationColor("");
+    setExplanationColorSource("background");
     setAnswerColorEnabled(true);
     setExplanationHighlightEnabled(true);
     setPreviewResult(null);
@@ -80,8 +90,13 @@ export function ExtractionTemplateManager({
       (tpl.configuration.questionHeadingPatterns ?? []).join("\n") || "Câu {n}."
     );
     setSectionMarkers((tpl.configuration.sectionMarkers ?? []).join("\n"));
+    setBlankPatterns((tpl.configuration.numberedBlankPatterns ?? []).join("\n"));
     setPassageHints((tpl.configuration.passageHints ?? []).join("\n"));
     setNumberingStyle(tpl.configuration.numberingStyle ?? "auto");
+    setAnswerColor(tpl.configuration.formattingHints?.answerColor ?? "");
+    setAnswerColorSource(tpl.configuration.formattingHints?.answerColorSource ?? "background");
+    setExplanationColor(tpl.configuration.formattingHints?.explanationColor ?? "");
+    setExplanationColorSource(tpl.configuration.formattingHints?.explanationColorSource ?? "background");
     setAnswerColorEnabled(tpl.configuration.formattingHints?.answerColorEnabled ?? true);
     setExplanationHighlightEnabled(
       tpl.configuration.formattingHints?.explanationHighlightEnabled ?? true
@@ -95,9 +110,14 @@ export function ExtractionTemplateManager({
     questionHeadingPatterns: splitCsvLines(questionPatterns),
     sectionMarkers: splitCsvLines(sectionMarkers),
     passageHints: splitCsvLines(passageHints),
+    numberedBlankPatterns: splitCsvLines(blankPatterns),
     numberingStyle,
     formattingHints: {
       answerColorEnabled,
+      answerColor: answerColor.trim() || undefined,
+      answerColorSource,
+      explanationColor: explanationColor.trim() || undefined,
+      explanationColorSource,
       explanationHighlightEnabled,
     },
   });
@@ -371,6 +391,12 @@ export function ExtractionTemplateManager({
               </div>
             </div>
 
+            <label className="block space-y-1 text-xs">
+              <span>Mẫu chỗ trống, mỗi dòng một định dạng</span>
+              <textarea rows={2} value={blankPatterns} placeholder={"<gap-{n}>"} onChange={(event) => setBlankPatterns(event.target.value)}
+                className="block w-full rounded-lg border border-border bg-background p-2 font-mono" />
+            </label>
+
             <div className="flex flex-wrap gap-4 text-xs">
               <label className="flex items-center gap-2">
                 <input
@@ -378,7 +404,7 @@ export function ExtractionTemplateManager({
                   checked={answerColorEnabled}
                   onChange={(e) => setAnswerColorEnabled(e.target.checked)}
                 />
-                Gợi ý đáp án theo màu/highlight
+                Nhận diện đáp án theo màu nền xanh dương mặc định
               </label>
               <label className="flex items-center gap-2">
                 <input
@@ -386,8 +412,33 @@ export function ExtractionTemplateManager({
                   checked={explanationHighlightEnabled}
                   onChange={(e) => setExplanationHighlightEnabled(e.target.checked)}
                 />
-                Gợi ý lời giải theo highlight vàng
+                Nhận diện màu đánh dấu lời giải
               </label>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[
+                { label: "Màu đáp án", placeholder: "blue", value: answerColor, setValue: setAnswerColor, source: answerColorSource, setSource: setAnswerColorSource },
+                { label: "Màu lời giải", placeholder: "yellow", value: explanationColor, setValue: setExplanationColor, source: explanationColorSource, setSource: setExplanationColorSource },
+              ].map((field) => (
+                <div key={field.label} className="flex flex-wrap gap-2 text-xs">
+                  <label className="space-y-1">
+                    <span>{field.label}</span>
+                    <input value={field.value} placeholder={field.placeholder} maxLength={20}
+                      onChange={(event) => field.setValue(event.target.value)}
+                      className="block w-28 rounded-lg border border-border bg-background p-2" />
+                  </label>
+                  <label className="space-y-1">
+                    <span>Thuộc tính</span>
+                    <select value={field.source}
+                      onChange={(event) => field.setSource(event.target.value === "font" ? "font" : "background")}
+                      className="block rounded-lg border border-border bg-background p-2">
+                      <option value="background">Màu nền</option>
+                      <option value="font">Màu chữ</option>
+                    </select>
+                  </label>
+                </div>
+              ))}
             </div>
 
             <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">

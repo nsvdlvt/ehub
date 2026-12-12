@@ -18,11 +18,18 @@ export function CountdownTimer({
   className,
 }: CountdownTimerProps) {
   const serverOffsetRef = useRef<number>(0);
+  const onExpireRef = useRef(onExpire);
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() => {
     if (!serverNowIso) return 0;
     return Math.max(
       0,
-      Math.floor((new Date(expiresAt).getTime() - new Date(serverNowIso).getTime()) / 1000)
+      Math.floor(
+        (new Date(expiresAt).getTime() - new Date(serverNowIso).getTime()) / 1000
+      )
     );
   });
   const expiredFiredRef = useRef(false);
@@ -42,17 +49,24 @@ export function CountdownTimer({
       setRemainingSeconds(diff);
       if (diff === 0 && !expiredFiredRef.current) {
         expiredFiredRef.current = true;
-        onExpire();
+        onExpireRef.current();
       }
     };
 
     const initialTimer = setTimeout(update, 0);
     const timer = setInterval(update, 1000);
+    const onVisibility = () => {
+      if (!document.hidden) update();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", update);
     return () => {
       clearTimeout(initialTimer);
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", update);
     };
-  }, [expiresAt, serverNowIso, onExpire]);
+  }, [expiresAt, serverNowIso]);
 
   const hrs = Math.floor(remainingSeconds / 3600);
   const mins = Math.floor((remainingSeconds % 3600) / 60);

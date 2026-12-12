@@ -8,9 +8,14 @@ export interface ExtractionTemplateConfig {
   numberingStyle?: "auto" | "numeric" | "roman_nested";
   sectionMarkers?: string[];
   passageHints?: string[];
+  numberedBlankPatterns?: string[];
   formattingHints?: {
     answerColorEnabled?: boolean;
+    answerColor?: string;
+    answerColorSource?: "background" | "font";
     explanationHighlightEnabled?: boolean;
+    explanationColor?: string;
+    explanationColorSource?: "background" | "font";
     boldQuestions?: boolean;
   };
   layoutHints?: {
@@ -38,6 +43,7 @@ export interface DocumentRunStyle {
   subscript?: boolean;
   colorHex?: string | null;
   highlight?: string | null;
+  shading?: string | null;
   isMath?: boolean;
   fontSizePt?: number | null;
 }
@@ -67,6 +73,8 @@ export interface NormalizedDocumentBlock {
   indentLeftTwips?: number | null;
   isListItem?: boolean;
   listLevel?: number | null;
+  listId?: string;
+  listType?: "orderedList" | "bulletList";
   fontSizePt?: number | null;
 }
 
@@ -87,6 +95,7 @@ export interface ParsedReadingGroup {
 }
 
 export interface ParsedStructuredOption {
+  id?: string;
   label: string;
   contentJson: RichTextDoc;
   contentText: string;
@@ -103,6 +112,10 @@ export interface QuestionStatementItem {
 export interface ParsedStructuredQuestion {
   tempId: string;
   questionNumber?: number;
+  originalLabel?: string;
+  sectionId?: number;
+  displayOrder?: number;
+  correctOptionIds?: string[];
   originalQuestionNumber?: number | null;
   blankReference?: string | null;
   paragraphReference?: string | null;
@@ -111,6 +124,7 @@ export interface ParsedStructuredQuestion {
   promptJson: RichTextDoc;
   promptText: string;
   statements?: QuestionStatementItem[];
+  sentenceOrdering?: boolean;
   points: number;
   options: ParsedStructuredOption[];
   detectedAnswerSource?: string | null;
@@ -170,6 +184,7 @@ export interface UnmatchedOptionSet {
 }
 
 export interface UnclassifiedContentBlock {
+  contentJson?: RichTextDoc;
   id: string;
   rawText: string;
   pageNumber: number | null;

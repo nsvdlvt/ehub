@@ -1,222 +1,252 @@
 "use client";
 
+import { useState, type ComponentType } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowLeft,
-  Award,
   BarChart3,
-  Bell,
   BookOpen,
   Calendar,
   CheckSquare,
-  ClipboardList,
+  Copy,
   Database,
   FileText,
   FolderOpen,
-  GraduationCap,
-  HelpCircle,
   History,
   LayoutDashboard,
+  LogOut,
   Megaphone,
   PanelLeftClose,
-  PanelLeftOpen,
   Settings,
-  TrendingUp,
   Users,
+  UsersRound,
+  Video,
   X,
 } from "lucide-react";
-import { cn, getInitials } from "@/lib/utils/cn";
-import { Button } from "@/components/ui/button";
-import type {
-  ClassSidebarContext,
-  NavIconKey,
-  NavItem,
+import { toast } from "sonner";
+import {
+  activeNavigation,
+  type ClassSidebarContext,
+  type NavIconKey,
+  type NavItem,
 } from "@/lib/navigation/nav-items";
+import type { SidebarVisibility } from "@/lib/navigation/mode";
+import { useClassTeacherDisplay } from "@/components/shared/class-teacher-context";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { cn, getInitials } from "@/lib/utils/cn";
 
 export type { ClassSidebarContext, NavIconKey, NavItem };
 
-const ICON_MAP = {
+const ICONS: Record<NavIconKey, ComponentType<{ className?: string }>> = {
   dashboard: LayoutDashboard,
-  classes: Users,
-  "question-bank": Database,
-  exams: FileText,
-  assignments: ClipboardList,
+  classes: BookOpen,
+  assignments: FileText,
+  exams: CheckSquare,
+  questionBank: Database,
   grading: CheckSquare,
-  statistics: BarChart3,
   calendar: Calendar,
-  notifications: Bell,
+  analytics: BarChart3,
+  settings: Settings,
   announcements: Megaphone,
   materials: FolderOpen,
-  settings: Settings,
-  results: Award,
+  lessons: Video,
+  studyGroups: UsersRound,
+  students: Users,
   history: History,
-  progress: TrendingUp,
-} satisfies Record<NavIconKey, React.ComponentType<{ className?: string }>>;
+};
 
 interface AppSidebarProps {
-  roleLabel: string;
-  schoolName?: string | null;
   classSidebar?: ClassSidebarContext;
   items: NavItem[];
-  unreadCount?: number;
-  collapsed: boolean;
-  onToggleCollapse: () => void;
-  mobileOpen: boolean;
-  onCloseMobile: () => void;
+  visibility: SidebarVisibility;
+  onHideSidebar: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 export function AppSidebar({
-  roleLabel,
-  schoolName,
   classSidebar,
   items,
-  unreadCount = 0,
-  collapsed,
-  onToggleCollapse,
-  mobileOpen,
+  visibility,
+  onHideSidebar,
+  mobileOpen = false,
   onCloseMobile,
 }: AppSidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  const teacherContextDisplay = useClassTeacherDisplay();
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
-  const isActive = (item: NavItem) => {
-    if (item.exact) return pathname === item.href;
-    return pathname === item.href || pathname.startsWith(`${item.href}/`);
+  if (!classSidebar) {
+    return null;
+  }
+
+  const isStudent = classSidebar.backHref.startsWith("/student");
+  const activeHref = activeNavigation(items, pathname, classSidebar);
+  const teacherName =
+    classSidebar.teacherName ??
+    teacherContextDisplay?.teacherName ??
+    "Giáo viên phụ trách";
+  const teacherAvatarUrl =
+    classSidebar.teacherAvatarUrl ?? teacherContextDisplay?.teacherAvatarUrl ?? null;
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(classSidebar.code);
+      toast.success(`Đã sao chép mã lớp ${classSidebar.code}`);
+    } catch {
+      toast.error("Không thể sao chép mã lớp");
+    }
   };
 
-  const navContent = (isMobile = false) => (
-    <div className="flex h-full flex-col">
-      <div className="flex h-16 items-center justify-between border-b border-border px-4">
-        <Link
-          href="/"
-          className="flex items-center gap-2.5 overflow-hidden"
-          onClick={isMobile ? onCloseMobile : undefined}
-        >
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs">
-            <GraduationCap className="h-5 w-5" />
-          </div>
-          {(!collapsed || isMobile) && (
-            <div className="min-w-0">
-              <p className="text-base font-bold tracking-tight">EHub</p>
-              <p className="truncate text-[11px] font-medium text-muted-foreground">
-                {roleLabel}
-              </p>
-            </div>
-          )}
-        </Link>
+  const handleLeaveClass = async () => {
+    if (leaving) return;
+    setLeaving(true);
+    try {
+      const res = await fetch(`/api/student/classes/${classSidebar.code}/leave`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error ?? "Không thể rời khỏi lớp học");
+        return;
+      }
+      toast.success("Bạn đã rời khỏi lớp học");
+      setLeaveOpen(false);
+      onCloseMobile?.();
+      router.push("/student/classes");
+      router.refresh();
+    } finally {
+      setLeaving(false);
+    }
+  };
 
-        {isMobile ? (
-          <Button variant="ghost" size="icon" onClick={onCloseMobile} aria-label="Đóng thanh điều hướng">
-            <X className="h-4 w-4" />
-          </Button>
-        ) : (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onToggleCollapse}
-            aria-label={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}
-            className="hidden lg:inline-flex"
-          >
-            {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
+  const renderSidebarBody = (isMobileDrawer: boolean) => (
+    <div className="flex h-full flex-col bg-white text-[#1e293b]">
+      {/* Class Header + Teacher Card */}
+      <div className="shrink-0 border-b border-[#e2e4e8] px-4 pt-3.5 pb-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2
+              className="truncate text-[14.5px] font-semibold leading-snug text-[#1e293b]"
+              title={classSidebar.name}
+            >
+              {classSidebar.name}
+            </h2>
+            <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[#858585]">
+              <span>Mã lớp:</span>
+              <span className="font-mono font-medium text-[#475569]">
+                {classSidebar.code}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                title="Sao chép mã lớp"
+                className="rounded p-0.5 text-[#858585] hover:bg-[#f0f7fc] hover:text-[#2188db]"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          {isMobileDrawer ? (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Đóng danh mục"
+              className="rounded-[6px] p-1 text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#1e293b]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onHideSidebar}
+              aria-label="Ẩn danh mục lớp"
+              title="Ẩn danh mục lớp"
+              className="rounded-[6px] p-1 text-[#858585] transition-colors hover:bg-[#f0f7fc] hover:text-[#2188db]"
+            >
               <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="mt-3 border-t border-[#f1f5f9] pt-2.5">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-[#858585]">
+            Giáo viên
+          </p>
+          <div className="mt-1.5 flex items-center gap-2">
+            {teacherAvatarUrl ? (
+              <img
+                src={teacherAvatarUrl}
+                alt={teacherName}
+                className="h-7 w-7 shrink-0 rounded-full border border-[#e2e4e8] object-cover"
+              />
+            ) : (
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#e3f1fc] text-[11px] font-semibold text-[#2188db]">
+                {getInitials(teacherName)}
+              </span>
             )}
-          </Button>
-        )}
+            <span className="truncate text-[13px] font-medium text-[#334155]">
+              {teacherName}
+            </span>
+          </div>
+        </div>
       </div>
 
-      {classSidebar ? (
-        <div className="mx-3 mt-3 space-y-2.5">
-          <Link
-            href={classSidebar.backHref}
-            onClick={isMobile ? onCloseMobile : undefined}
-            title={collapsed && !isMobile ? "Quay lại danh sách lớp" : undefined}
-            className={cn(
-              "flex items-center gap-2 rounded-xl border border-border bg-secondary/40 px-2.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-              collapsed && !isMobile && "justify-center px-2"
-            )}
-          >
-            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-            {(!collapsed || isMobile) && <span>Danh sách lớp</span>}
-          </Link>
+      {/* Category Navigation List */}
+      <nav
+        aria-label="Danh mục lớp học"
+        className="flex-1 space-y-0.5 overflow-y-auto ehub-scroll px-2.5 py-3"
+      >
+        <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#858585]">
+          Danh mục
+        </p>
 
-          <div
-            className={cn(
-              "rounded-xl border border-primary/20 bg-primary/5 p-2.5",
-              collapsed && !isMobile && "flex justify-center p-2"
-            )}
-            title={classSidebar.name}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground shadow-xs">
-                {getInitials(classSidebar.name)}
-              </div>
-              {(!collapsed || isMobile) && (
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-foreground">
-                    {classSidebar.name}
-                  </p>
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {classSidebar.subjectLabel}
-                  </p>
-                  <p className="truncate text-[10px] font-medium text-primary/80">
-                    {classSidebar.schoolYearLabel} • {classSidebar.code}
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : (!collapsed || isMobile) && schoolName ? (
-        <div className="mx-3 mt-3 rounded-xl border border-border bg-muted/50 px-3 py-2">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Đơn vị trường học
-          </p>
-          <p className="truncate text-xs font-medium">{schoolName}</p>
-        </div>
-      ) : null}
-
-      <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
         {items.map((item) => {
-          const Icon = ICON_MAP[item.icon];
-          const active = isActive(item);
-          const itemBadge =
-            typeof item.badgeCount === "number"
-              ? item.badgeCount
-              : item.showUnreadBadge
-                ? unreadCount
-                : 0;
-          const showBadge = itemBadge > 0;
+          const Icon = ICONS[item.icon] ?? FileText;
+          const active = activeHref === item.href;
           return (
             <Link
               key={item.href}
               href={item.href}
-              onClick={isMobile ? onCloseMobile : undefined}
-              title={collapsed && !isMobile ? item.label : undefined}
+              onClick={isMobileDrawer ? onCloseMobile : undefined}
               className={cn(
-                "relative flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors",
+                "flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-[13.5px] transition-colors",
                 active
-                  ? "bg-primary text-primary-foreground shadow-xs"
-                  : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-                collapsed && !isMobile && "justify-center px-2"
+                  ? "bg-[#f0f7fc] font-medium text-[#2188db]"
+                  : "text-[#475569] hover:bg-[#f8fafc] hover:text-[#1e293b]"
               )}
             >
-              <span className="flex items-center gap-3 min-w-0">
-                <Icon className="h-4 w-4 shrink-0" />
-                {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Icon
+                  className={cn(
+                    "h-4 w-4 shrink-0",
+                    active ? "text-[#2188db]" : "text-[#64748b]"
+                  )}
+                />
+                <span className="truncate">{item.label}</span>
               </span>
-              {showBadge ? (
+              {item.badge && item.badge > 0 ? (
                 <span
                   className={cn(
-                    "inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-bold",
+                    "shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none",
                     active
-                      ? "bg-primary-foreground text-primary"
-                      : "bg-primary text-primary-foreground",
-                    collapsed && !isMobile && "absolute right-1 top-1 h-4 min-w-[16px] px-1 text-[10px]"
+                      ? "bg-[#2188db] text-white"
+                      : "bg-[#f1f5f9] text-[#475569]"
                   )}
                 >
-                  {itemBadge > 99 ? "99+" : itemBadge}
+                  {item.badge}
                 </span>
               ) : null}
             </Link>
@@ -224,23 +254,40 @@ export function AppSidebar({
         })}
       </nav>
 
-      <div className="border-t border-border p-3 space-y-2">
-        <Link
-          href="/help"
-          onClick={isMobile ? onCloseMobile : undefined}
-          title={collapsed && !isMobile ? "Trợ giúp" : undefined}
-          className={cn(
-            "flex items-center gap-3 rounded-xl px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-            collapsed && !isMobile && "justify-center px-2"
-          )}
-        >
-          <HelpCircle className="h-4 w-4 shrink-0" />
-          {(!collapsed || isMobile) && <span>Trợ giúp</span>}
-        </Link>
-        {(!collapsed || isMobile) && (
-          <div className="flex items-center gap-2.5 rounded-xl bg-secondary/60 px-3 py-2 text-xs text-muted-foreground">
-            <BookOpen className="h-4 w-4 shrink-0 text-accent" />
-            <span className="truncate">Nền tảng Giáo dục EHub</span>
+      {/* Fixed Bottom Action */}
+      <div className="shrink-0 border-t border-[#e2e4e8] bg-white p-2.5">
+        {isStudent ? (
+          <button
+            type="button"
+            onClick={() => setLeaveOpen(true)}
+            className="flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-2 text-[13px] font-medium text-[#64748b] transition-colors hover:bg-red-50 hover:text-[#f44336]"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            <span>Rời khỏi lớp</span>
+          </button>
+        ) : (
+          <div className="space-y-0.5">
+            <Link
+              href={`/teacher/classes/${classSidebar.code}/settings`}
+              onClick={isMobileDrawer ? onCloseMobile : undefined}
+              className={cn(
+                "flex items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[13px] transition-colors",
+                pathname.endsWith("/settings")
+                  ? "bg-[#f0f7fc] font-medium text-[#2188db]"
+                  : "text-[#475569] hover:bg-[#f8fafc] hover:text-[#1e293b]"
+              )}
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              <span>Cài đặt lớp</span>
+            </Link>
+            <Link
+              href={classSidebar.backHref}
+              onClick={isMobileDrawer ? onCloseMobile : undefined}
+              className="flex items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[13px] text-[#64748b] transition-colors hover:bg-[#f8fafc] hover:text-[#1e293b]"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span>Danh sách lớp</span>
+            </Link>
           </div>
         )}
       </div>
@@ -249,28 +296,62 @@ export function AppSidebar({
 
   return (
     <>
-      {/* Desktop Sidebar */}
-      <aside
-        className={cn(
-          "hidden lg:flex lg:flex-col lg:shrink-0 border-r border-border bg-card transition-all duration-200",
-          collapsed ? "lg:w-[72px]" : "lg:w-64"
-        )}
-      >
-        {navContent(false)}
-      </aside>
+      {/* Desktop Fixed Class Sidebar — strictly "expanded" (232px) or completely absent ("hidden") */}
+      {visibility === "expanded" ? (
+        <aside className="hidden h-full w-[232px] shrink-0 border-r border-[#e2e4e8] bg-white md:block">
+          {renderSidebarBody(false)}
+        </aside>
+      ) : null}
 
-      {/* Mobile Drawer */}
+      {/* Mobile Full Drawer (expanded with icons + full text, never icon-only) */}
       {mobileOpen ? (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div className="fixed inset-0 z-50 flex md:hidden">
           <div
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+            className="fixed inset-0 bg-black/35"
             onClick={onCloseMobile}
+            aria-hidden="true"
           />
-          <aside className="fixed inset-y-0 left-0 w-72 border-r border-border bg-card shadow-2xl">
-            {navContent(true)}
+          <aside className="relative z-10 h-full w-[260px] max-w-[85vw] border-r border-[#e2e4e8] bg-white shadow-lg">
+            {renderSidebarBody(true)}
           </aside>
         </div>
       ) : null}
+
+      {/* Student Leave Class Confirmation Dialog */}
+      <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
+        <DialogContent className="max-w-md rounded-[6px] border-[#e2e4e8] bg-white">
+          <DialogHeader>
+            <DialogTitle className="text-[16px] font-semibold text-[#1e293b]">
+              Rời khỏi lớp học?
+            </DialogTitle>
+            <DialogDescription className="text-[13.5px] text-[#64748b]">
+              Bạn sắp rời khỏi lớp{" "}
+              <span className="font-semibold text-[#1e293b]">{classSidebar.name}</span>{" "}
+              (Mã lớp: {classSidebar.code}). Bạn sẽ không còn thấy bài tập mới của lớp
+              này trừ khi tham gia lại bằng mã lớp.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setLeaveOpen(false)}
+              className="rounded-[6px] border-[#e2e4e8]"
+            >
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleLeaveClass}
+              disabled={leaving}
+              className="rounded-[6px]"
+            >
+              {leaving ? "Đang xử lý..." : "Xác nhận rời lớp"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

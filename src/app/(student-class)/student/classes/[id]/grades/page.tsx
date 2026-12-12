@@ -28,7 +28,7 @@ export default async function StudentClassGradesPage({
 
   const { data: classAssignments } = await supabase
     .from("assignments")
-    .select("id, title, assignment_kind, due_at, result_visibility, results_released")
+    .select("id, title, assignment_kind, due_at, result_visibility, student_result_permission, result_release_mode, result_release_at, results_released")
     .eq("class_id", classId)
     .eq("school_id", schoolId)
     .in("status", ["published", "closed"])
@@ -55,7 +55,7 @@ export default async function StudentClassGradesPage({
     const a = assignmentMap.get(att.assignment_id);
     if (!a) return false;
     return canStudentViewScore({
-      result_visibility: a.result_visibility as ResultVisibilityMode,
+      ...a, result_visibility: a.result_visibility as ResultVisibilityMode,
       results_released: Boolean(a.results_released),
       due_at: a.due_at,
     });
@@ -122,7 +122,7 @@ export default async function StudentClassGradesPage({
               const a = assignmentMap.get(att.assignment_id);
               const showScore = a
                 ? canStudentViewScore({
-                    result_visibility: a.result_visibility as ResultVisibilityMode,
+                    ...a, result_visibility: a.result_visibility as ResultVisibilityMode,
                     results_released: Boolean(a.results_released),
                     due_at: a.due_at,
                   })

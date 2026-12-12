@@ -1,5 +1,5 @@
-import mammoth from "mammoth";
-import type { QuestionType } from "@/types/database";
+import { DEFAULT_IMPORT_SETTINGS } from "@/features/imports/document-types";
+import type { QuestionType, RichTextDoc } from "@/types/database";
 import type {
   ExtractionTemplateConfig,
   ImportSettingsInput,
@@ -21,13 +21,14 @@ export interface ParsedImportedQuestion {
     is_correct: boolean;
   }>;
   answer_key?: Record<string, unknown>;
+  explanation_json?: RichTextDoc | null;
   hasDetectedAnswer?: boolean;
   confidence?: "high" | "medium" | "low";
   warnings?: string[];
 }
 
 export interface DocumentImportResult {
-  providerName: "mammoth_docx" | "pdfjs_text" | "external_ocr" | "manual_fallback";
+  providerName: "docx_structured_xml" | "pdfjs_text" | "external_ocr" | "manual_fallback";
   ocrSucceeded: boolean;
   notice: string;
   rawText: string;
@@ -317,40 +318,39 @@ async function extractPdfStructuredBlocks(
       const page = await doc.getPage(pageNo);
       const content = await page.getTextContent();
       let lastY: number | null = null;
-      let lineBuf = "";
+      let fragments: Array<{ text: string; x: number; width: number }> = [];
       const flushLine = () => {
-        const cleaned = lineBuf.trim();
-        if (!cleaned) return;
+        let lastRight: number | null = null;
+        const runs = fragments.sort((a, b) => a.x - b.x).map((fragment) => {
+          const gap = lastRight === null ? 0 : fragment.x - lastRight;
+          lastRight = fragment.x + fragment.width;
+          return { text: (gap > 20 ? "\t" : gap > 1 ? " " : "") + fragment.text };
+        });
+        fragments = [];
+        const rawText = runs.map((run) => run.text).join("");
+        if (!rawText.trim()) return;
         blocks.push({
           kind: "paragraph",
           blockIndex: blocks.length,
           pageNumber: pageNo,
-          rawText: cleaned,
-          runs: [{ text: cleaned }],
+          rawText,
+          runs,
           images: [],
         });
       };
 
-      for (const item of content.items as Array<{
-        str?: string;
-        transform?: number[];
-        hasEOL?: boolean;
-      }>) {
-        const str = item.str ?? "";
-        const y = Array.isArray(item.transform) ? item.transform[5] : null;
-        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+      for (const item of content.items) {
+        if (!("str" in item)) continue;
+        const [, , , height, x, y] = item.transform;
+        if (lastY !== null && Math.abs(y - lastY) > Math.max(2, Math.abs(height) * 0.3)) {
           flushLine();
-          lineBuf = str;
-        } else {
-          lineBuf += (lineBuf && str ? " " : "") + str;
         }
+        if (item.str) fragments.push({ text: item.str, x, width: item.width });
+        lastY = y;
         if (item.hasEOL) {
           flushLine();
-          lineBuf = "";
           lastY = null;
-          continue;
         }
-        if (y !== null) lastY = y;
       }
       flushLine();
     }
@@ -359,6 +359,15 @@ async function extractPdfStructuredBlocks(
   } catch {
     return { blocks: [], totalPages: 0 };
   }
+}
+
+const FORMATTING_WARNING =
+  "UNSUPPORTED_FORMATTING: Hãy đối chiếu tài liệu gốc để xác nhận nền xanh dương của đáp án và nền vàng của phần giải thích.";
+
+function warnAboutFormatting(extraction: StructuredExtractionOutput, settings: ImportSettingsInput) {
+  if (!settings.extractAnswerKeys && !settings.extractExplanations) return;
+  extraction.warnings.push(FORMATTING_WARNING);
+  if (extraction.validationSummary) extraction.validationSummary.warningsCount += 1;
 }
 
 export class EHubDocumentImportProvider implements DocumentImportProvider {
@@ -376,6 +385,7 @@ export class EHubDocumentImportProvider implements DocumentImportProvider {
     if (fileType === "txt") {
       const blocks = parseTxtToBlocks(buffer);
       const extraction = analyzeStructuredDocument(blocks, settings, templateContext);
+      warnAboutFormatting(extraction, settings);
       return {
         providerName: "txt_structured",
         ocrSucceeded: true,
@@ -441,6 +451,7 @@ export class EHubDocumentImportProvider implements DocumentImportProvider {
       });
       if (blocks.length > 0) {
         const extraction = analyzeStructuredDocument(blocks, settings, templateContext);
+        warnAboutFormatting(extraction, settings);
         const rangeLabel =
           settings.pdfPageStart || settings.pdfPageEnd
             ? ` (trang ${settings.pdfPageStart ?? 1}–${settings.pdfPageEnd ?? totalPages})`
@@ -476,6 +487,7 @@ export class EHubDocumentImportProvider implements DocumentImportProvider {
           questions: [],
           rawText: "",
           warnings: [
+            FORMATTING_WARNING,
             fileType === "pdf"
               ? "PDF scan chưa có OCR provider."
               : `Chưa cấu hình OCR cho tệp .${fileType}.`,
@@ -493,7 +505,7 @@ export class EHubDocumentImportProvider implements DocumentImportProvider {
         readingGroups: [],
         questions: [],
         rawText: "",
-        warnings: ["Endpoint OCR ngoài chưa được cấu hình."],
+        warnings: [...(settings.extractAnswerKeys || settings.extractExplanations ? [FORMATTING_WARNING] : []), "Endpoint OCR ngoài chưa được cấu hình."],
       },
     };
   }
@@ -503,50 +515,43 @@ export class EHubDocumentImportProvider implements DocumentImportProvider {
     fileType: "pdf" | "docx" | "doc" | "png" | "jpg" | "jpeg",
     fileName: string
   ): Promise<DocumentImportResult> {
-    // 1. Word (.docx) extraction runs natively on the server via mammoth
     if (fileType === "docx") {
-      try {
-        const [rawRes, htmlRes] = await Promise.all([
-          mammoth.extractRawText({ buffer }),
-          mammoth.convertToHtml({ buffer }),
-        ]);
-        const rawText = rawRes.value ?? "";
-        const html = htmlRes.value ?? "";
-        const hasImagesOrTables = /<img|<table/i.test(html);
-        const questions = parseExamTextIntoQuestions(rawText);
-        return {
-          providerName: "mammoth_docx",
-          ocrSucceeded: true,
-          hasImagesOrTables,
-          notice:
-            questions.length > 0
-              ? `Đã trích xuất ${questions.length} câu hỏi có cấu trúc từ ${fileName}.${
-                  hasImagesOrTables
-                    ? " Phát hiện hình ảnh/bảng biểu trong file gốc — hãy đối chiếu bản gốc và bổ sung hình vào câu hỏi nếu cần."
-                    : ""
-                }`
-              : `Đã đọc văn bản từ ${fileName}, nhưng chưa tự nhận diện được câu hỏi đánh số. Bạn có thể xem văn bản gốc hoặc thêm câu hỏi thủ công.`,
-          rawText,
-          questions,
-        };
-      } catch (err) {
-        return {
-          providerName: "manual_fallback",
-          ocrSucceeded: false,
-          notice: `Không thể giải mã DOCX (${
-            err instanceof Error ? err.message : "parse error"
-          }). Tệp gốc đã được lưu an toàn; bạn có thể đối chiếu và nhập câu hỏi thủ công.`,
-          rawText: "",
-          questions: [],
-        };
-      }
+      const { extraction, ocrSucceeded, hasImagesOrTables, notice } =
+        await this.processStructured(buffer, fileType, fileName, DEFAULT_IMPORT_SETTINGS);
+      return {
+        providerName: ocrSucceeded ? "docx_structured_xml" : "manual_fallback",
+        ocrSucceeded,
+        notice,
+        hasImagesOrTables,
+        rawText: extraction.rawText,
+        questions: extraction.questions.map((question) => ({
+          question_number: question.originalQuestionNumber ?? undefined,
+          question_type: question.questionType,
+          prompt_text: question.promptText,
+          points: question.points,
+          options: question.options.map((option) => ({
+            label: option.label,
+            content_text: option.contentText,
+            is_correct: option.isCorrect,
+          })),
+          explanation_json: question.explanationContent,
+          hasDetectedAnswer: Boolean(question.correctOptionIds?.length),
+          confidence: question.extractionConfidence,
+          warnings: question.warnings,
+        })),
+      };
     }
 
     // 2. PDF selectable text extraction using pdfjs-dist on the server
     if (fileType === "pdf") {
       const pdfText = await extractPdfText(buffer);
       if (pdfText.trim().length > 20) {
-        const questions = parseExamTextIntoQuestions(pdfText);
+        const questions = parseExamTextIntoQuestions(pdfText).map((question) => ({
+          ...question,
+          hasDetectedAnswer: false,
+          options: question.options.map((option) => ({ ...option, is_correct: false })),
+          warnings: [...(question.warnings ?? []), FORMATTING_WARNING],
+        }));
         return {
           providerName: "pdfjs_text",
           ocrSucceeded: true,

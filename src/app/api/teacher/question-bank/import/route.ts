@@ -43,6 +43,7 @@ export async function POST(request: Request) {
       const parsedList = JSON.parse(rawQuestions) as Array<{
         question_type: string;
         prompt_text: string;
+        explanation_json?: Record<string, unknown> | null;
         points?: number;
         difficulty?: string;
         options?: Array<{ label: string; content_text: string; is_correct: boolean }>;
@@ -66,6 +67,7 @@ export async function POST(request: Request) {
             question_type: q.question_type || "single_choice",
             prompt_json: makeDoc(q.prompt_text.trim()),
             prompt_text: q.prompt_text.trim(),
+            explanation_json: q.explanation_json ?? null,
             options_json: (q.options ?? []).map((opt, idx) => ({
               label: opt.label || String.fromCharCode(65 + idx),
               content_json: makeDoc(opt.content_text ?? ""),

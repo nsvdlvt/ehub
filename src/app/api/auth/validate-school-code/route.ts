@@ -21,6 +21,13 @@ export async function POST(request: Request) {
 
     const code = parsed.data.schoolCode.toUpperCase();
     const role = parsed.data.role;
+    const hasServiceKey = Boolean(
+      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY
+    );
+    if (!hasServiceKey) {
+      // Enrollment RPC verifies school/invitation code server-side on signup submission
+      return NextResponse.json({ valid: true, deferred: true });
+    }
     const admin = createSupabaseAdminClient();
 
     // Check individual invitation code first

@@ -1,3 +1,4 @@
+import { questionScore, parseDecimalToFraction, validateTotalScore, sumFractions, formatFractionAsDecimal, type ScoreSettings } from "@/features/grading/rational";
 import crypto from "node:crypto";
 import type {
   AssignmentDraftFileItem,
@@ -304,6 +305,7 @@ export async function loadDraftForClass(
       promptJson: (q.prompt_json as RichTextDoc) ?? { type: "doc", content: [] },
       promptText: q.prompt_text ?? "",
       points: Number(q.points ?? 1),
+      ...(meta.scoring as ScoreSettings),
       difficulty: (q.difficulty as DifficultyLevel) ?? "medium",
       options: optsByQ.get(q.id) ?? [],
       answerKey: (q.answer_key && typeof q.answer_key === "object" ? q.answer_key : {}) as Record<
@@ -412,7 +414,7 @@ export async function createEmptyDraft(params: {
 
 function buildOptionAnswerKeyPayload(
   questionType: QuestionType,
-  insertedOptions: Array<{ id: string; label: string; isCorrect: boolean }>,
+  insertedOptions: Array<{ id: string; label: string; contentText: string; isCorrect: boolean }>,
   existingAnswerKey: Record<string, unknown>
 ): {
   answerKey: Record<string, unknown>;
@@ -424,7 +426,7 @@ function buildOptionAnswerKeyPayload(
 
   if (questionType === "single_choice") {
     return {
-      answerKey: correctIds[0] ? { correct_option_id: correctIds[0] } : existingAnswerKey,
+      answerKey: correctIds[0] ? { correct_option_id: correctIds[0] } : {},
       correctOptionIds: correctIds.slice(0, 1),
       answerValue: correctOpts[0]?.label ?? null,
     };
@@ -432,21 +434,23 @@ function buildOptionAnswerKeyPayload(
   if (questionType === "multiple_choice") {
     return {
       answerKey:
-        correctIds.length > 0 ? { correct_option_ids: correctIds } : existingAnswerKey,
+        correctIds.length > 0 ? { correct_option_ids: correctIds } : {},
       correctOptionIds: correctIds,
       answerValue: correctOpts.map((o) => o.label).join(","),
     };
   }
   if (questionType === "true_false") {
-    const val =
-      typeof existingAnswerKey.boolean_value === "boolean"
-        ? existingAnswerKey.boolean_value
-        : correctOpts[0]?.label === "Đúng" || correctOpts[0]?.label === "A";
+    const selectedOption = correctOpts[0];
+    const val = selectedOption
+      ? /^(?:đúng|true)$/iu.test(selectedOption.contentText.trim())
+        ? true
+        : /^(?:sai|false)$/iu.test(selectedOption.contentText.trim())
+          ? false
+          : /^(?:đúng|true|a)$/iu.test(selectedOption.label)
+      : existingAnswerKey.boolean_value;
     return {
       answerKey:
-        typeof existingAnswerKey.boolean_value === "boolean" || correctOpts.length > 0
-          ? { boolean_value: val }
-          : existingAnswerKey,
+        typeof val === "boolean" ? { boolean_value: val } : {},
       correctOptionIds: correctIds,
       answerValue: typeof val === "boolean" ? String(val) : null,
     };
@@ -471,6 +475,12 @@ function buildOptionAnswerKeyPayload(
 export async function replaceDraftQuestionsAndReadingGroups(params: {
   schoolId: string;
   draftId: string;
+  extractionUpdate?: {
+    source_file: AssignmentDraftFileItem;
+    import_settings: ImportSettingsInput;
+    extraction_meta: Record<string, unknown>;
+  };
+  expectedUpdatedAt?: string;
   readingGroups: Array<{
     id: string;
     title: string;
@@ -491,9 +501,10 @@ export async function replaceDraftQuestionsAndReadingGroups(params: {
     orderIndex?: number;
     promptJson: RichTextDoc;
     promptText: string;
-    points: number;
+    points: number; exactScore?: ScoreSettings["exactScore"]; weight?: string; locked?: boolean; scoreTarget?: string;
     difficulty?: DifficultyLevel;
     options: Array<{
+      id?: string;
       label: string;
       contentJson: RichTextDoc;
       contentText: string;
@@ -517,53 +528,30 @@ export async function replaceDraftQuestionsAndReadingGroups(params: {
 }): Promise<{ ok: true } | { error: string }> {
   const supabase = await createSupabaseServerClient();
 
-  // Clear existing draft questions + reading_groups cleanly inside school scope
-  const { error: delQErr } = await supabase
-    .from("questions")
-    .delete()
-    .eq("draft_id", params.draftId)
-    .eq("school_id", params.schoolId);
-  if (delQErr) return { error: delQErr.message };
-
-  const { error: delRgErr } = await supabase
-    .from("reading_groups")
-    .delete()
-    .eq("draft_id", params.draftId)
-    .eq("school_id", params.schoolId);
-  if (delRgErr) return { error: delRgErr.message };
-
-  // Pre-allocate real UUIDs so foreign keys link deterministically in a single flow
+  const existingUuid = (id?: string) =>
+    id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : crypto.randomUUID();
   const rgIdMap = new Map<string, string>();
-  if (params.readingGroups.length > 0) {
-    const rgInserts = params.readingGroups.map((rg, idx) => {
-      const realId = crypto.randomUUID();
-      rgIdMap.set(rg.id, realId);
-      return {
-        id: realId,
-        school_id: params.schoolId,
-        draft_id: params.draftId,
-        title: rg.title || `Bài đọc ${idx + 1}`,
-        instructions: rg.instructions ?? null,
-        passage_content: rg.passageContent,
-        passage_text: rg.passageText,
-        passage_media: rg.passageMedia ?? [],
-        passage_type: rg.passageType ?? "comprehension",
-        order_index: rg.orderIndex ?? idx,
-        source_page: rg.sourcePage ?? null,
-      };
-    });
-    const { error: rgErr } = await supabase.from("reading_groups").insert(rgInserts);
-    if (rgErr) return { error: rgErr.message };
-  }
+  const readingGroups = params.readingGroups.map((rg, idx) => {
+    const id = existingUuid(rg.id);
+    rgIdMap.set(rg.id, id);
+    return {
+      id,
+      title: rg.title || `Bài đọc ${idx + 1}`,
+      instructions: rg.instructions ?? null,
+      passage_content: rg.passageContent,
+      passage_text: rg.passageText,
+      passage_media: rg.passageMedia ?? [],
+      passage_type: rg.passageType ?? "comprehension",
+      order_index: rg.orderIndex ?? idx,
+      source_page: rg.sourcePage ?? null,
+    };
+  });
 
-  for (let idx = 0; idx < params.questions.length; idx += 1) {
-    const q = params.questions[idx];
+  const questions = params.questions.map((q, idx) => {
     const mappedGroupId = q.readingGroupId ? rgIdMap.get(q.readingGroupId) ?? null : null;
-    const questionId = crypto.randomUUID();
-
+    const questionId = existingUuid(q.id);
     const allocatedOptions = q.options.map((opt, oIdx) => ({
-      id: crypto.randomUUID(),
-      school_id: params.schoolId,
+      id: existingUuid(opt.id),
       question_id: questionId,
       label: opt.label,
       content_json: opt.contentJson,
@@ -578,15 +566,14 @@ export async function replaceDraftQuestionsAndReadingGroups(params: {
       allocatedOptions.map((o) => ({
         id: o.id,
         label: o.label,
+        contentText: o.content_text,
         isCorrect: o.is_correct,
       })),
       q.answerKey ?? {}
     );
 
-    const { error: qErr } = await supabase.from("questions").insert({
+    const question = {
       id: questionId,
-      school_id: params.schoolId,
-      draft_id: params.draftId,
       reading_group_id: mappedGroupId,
       question_type: q.questionType,
       order_index: idx,
@@ -598,7 +585,7 @@ export async function replaceDraftQuestionsAndReadingGroups(params: {
       explanation_source: q.explanationSource ?? null,
       explanation_confidence: q.explanationConfidence ?? null,
       teacher_notes: q.teacherNotes ?? null,
-      points: Number(q.points || 1),
+      points: Number(formatFractionAsDecimal(questionScore(q),10)),
       difficulty: q.difficulty ?? "medium",
       tags: [],
       metadata: {
@@ -608,33 +595,39 @@ export async function replaceDraftQuestionsAndReadingGroups(params: {
           : {}),
         ...(q.blankReference !== undefined ? { blankReference: q.blankReference } : {}),
         ...(q.detectedAnswerSource ? { detectedAnswerSource: q.detectedAnswerSource } : {}),
+        scoring: { exactScore: questionScore(q), weight:q.weight, locked:q.locked, scoreTarget:q.scoreTarget },
       },
       source_file: q.sourceFile ?? null,
       source_page: q.sourcePage ?? null,
       raw_ocr_text: q.rawOcrText ?? null,
       extraction_status: q.extractionStatus ?? "confirmed",
       extraction_confidence: q.extractionConfidence ?? "high",
-    });
+    };
 
-    if (qErr) return { error: qErr.message };
+    return {
+      question,
+      options: allocatedOptions,
+      key: {
+        question_id: questionId,
+        correct_option_ids: normalizedAnswers.correctOptionIds,
+        answer_value: normalizedAnswers.answerValue,
+        answer_type: q.questionType,
+        detection_source: q.detectedAnswerSource ?? null,
+      },
+    };
+  });
 
-    if (allocatedOptions.length > 0) {
-      const { error: optErr } = await supabase
-        .from("question_options")
-        .insert(allocatedOptions);
-      if (optErr) return { error: optErr.message };
-    }
-
-    const { error: keyErr } = await supabase.from("question_answer_keys").insert({
-      question_id: questionId,
-      school_id: params.schoolId,
-      correct_option_ids: normalizedAnswers.correctOptionIds,
-      answer_value: normalizedAnswers.answerValue,
-      answer_type: q.questionType,
-      detection_source: q.detectedAnswerSource ?? null,
-    });
-    if (keyErr) return { error: keyErr.message };
-  }
+  const { error } = await supabase.rpc("replace_assignment_draft_content", {
+    p_draft_id: params.draftId,
+    p_school_id: params.schoolId,
+    p_reading_groups: readingGroups,
+    p_questions: questions.map((item) => item.question),
+    p_options: questions.flatMap((item) => item.options),
+    p_answer_keys: questions.map((item) => item.key),
+    p_extraction: params.extractionUpdate ?? null,
+    p_expected_updated_at: params.expectedUpdatedAt ?? null,
+  });
+  if (error) return { error: error.message };
 
   return { ok: true };
 }
@@ -643,6 +636,7 @@ export async function saveExtractionOutputToDraft(params: {
   schoolId: string;
   draftId: string;
   sourceFile: AssignmentDraftFileItem;
+  expectedUpdatedAt?: string;
   extraction: StructuredExtractionOutput;
   importSettings: ImportSettingsInput;
   notice: string;
@@ -650,11 +644,55 @@ export async function saveExtractionOutputToDraft(params: {
 }): Promise<{ ok: true } | { error: string }> {
   const supabase = await createSupabaseServerClient();
 
+  const { questions, readingGroups } = params.extraction;
+  // Namespace source-order IDs by draft and upload so retrying the same extraction
+  // preserves associations without sharing database keys across different drafts.
+  const extractionId = (kind: string, position: string | number) => {
+    const hash = crypto.createHash("sha256")
+      .update(JSON.stringify([params.draftId, params.sourceFile.id, kind, position]))
+      .digest("hex");
+    return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  };
+  const groupIds = new Map(readingGroups.map((group, index) => [group.tempId, extractionId("group", index)]));
+  const questionIds = new Map(questions.map((question, index) => [question.tempId, extractionId("question", index)]));
+  const outline = params.extraction.documentOutline?.map((node) => ({
+    ...node,
+    id: groupIds.get(node.id) ?? questionIds.get(node.id) ?? node.id,
+  })) ?? [];
+  const unmatchedOptionSets = params.extraction.unmatchedOptionSets?.map((set) => ({
+    ...set,
+    readingGroupTempId: set.readingGroupTempId ? groupIds.get(set.readingGroupTempId) ?? null : null,
+  })) ?? [];
+  const extractionTimestamp = new Date().toISOString();
   const replaceRes = await replaceDraftQuestionsAndReadingGroups({
     schoolId: params.schoolId,
     draftId: params.draftId,
-    readingGroups: params.extraction.readingGroups.map((rg) => ({
-      id: rg.tempId,
+    expectedUpdatedAt: params.expectedUpdatedAt,
+    extractionUpdate: {
+      source_file: params.sourceFile,
+      import_settings: params.importSettings,
+      extraction_meta: {
+        providerName: params.providerName,
+        notice: params.notice,
+        rawText: params.extraction.rawText,
+        warnings: params.extraction.warnings,
+        unmatchedOptionSets,
+        unclassifiedBlocks: params.extraction.unclassifiedBlocks ?? [],
+        documentOutline: outline,
+        validationSummary: params.extraction.validationSummary ?? null,
+        templateApplied: params.extraction.templateApplied ?? null,
+        supplementaryNotes: params.extraction.supplementaryNotes ?? {
+          vocabularyNotes: [],
+          translations: [],
+          teacherNotes: [],
+        },
+        extractedQuestionCount: params.extraction.questions.length,
+        extractedReadingGroupCount: params.extraction.readingGroups.length,
+        extractedAt: extractionTimestamp,
+      },
+    },
+    readingGroups: readingGroups.map((rg) => ({
+      id: groupIds.get(rg.tempId)!,
       title: rg.title,
       instructions: rg.instructions,
       passageType: rg.passageType,
@@ -664,14 +702,16 @@ export async function saveExtractionOutputToDraft(params: {
       orderIndex: rg.orderIndex,
       sourcePage: rg.sourcePage,
     })),
-    questions: params.extraction.questions.map((q, idx) => ({
-      readingGroupId: q.readingGroupTempId ?? null,
+    questions: questions.map((q, idx) => ({
+      id: questionIds.get(q.tempId),
+      readingGroupId: q.readingGroupTempId ? groupIds.get(q.readingGroupTempId) ?? null : null,
       questionType: q.questionType,
       orderIndex: idx,
       promptJson: q.promptJson,
       promptText: q.promptText,
       points: q.points,
-      options: q.options.map((opt) => ({
+      options: q.options.map((opt, optionIndex) => ({
+        id: extractionId("option", `${idx}:${optionIndex}`),
         label: opt.label,
         contentJson: opt.contentJson,
         contentText: opt.contentText,
@@ -692,9 +732,12 @@ export async function saveExtractionOutputToDraft(params: {
       metadata: {
         warnings: q.warnings,
         originalQuestionNumber: q.originalQuestionNumber ?? q.questionNumber ?? null,
+        originalLabel: q.originalLabel ?? null,
+        sectionId: q.sectionId ?? null,
         blankReference: q.blankReference ?? null,
         paragraphReference: q.paragraphReference ?? null,
         statements: q.statements ?? null,
+        sentenceOrdering: q.sentenceOrdering ?? false,
         confidenceScore: q.confidenceScore ?? null,
         sourceLocation: q.sourceLocation ?? null,
       },
@@ -702,38 +745,6 @@ export async function saveExtractionOutputToDraft(params: {
   });
 
   if ("error" in replaceRes) return replaceRes;
-
-  const extractionTimestamp = new Date().toISOString();
-
-  const { error: updErr } = await supabase
-    .from("assignment_drafts")
-    .update({
-      source_file: params.sourceFile,
-      import_settings: params.importSettings,
-      extraction_meta: {
-        providerName: params.providerName,
-        notice: params.notice,
-        rawText: params.extraction.rawText,
-        warnings: params.extraction.warnings,
-        unmatchedOptionSets: params.extraction.unmatchedOptionSets ?? [],
-        unclassifiedBlocks: params.extraction.unclassifiedBlocks ?? [],
-        documentOutline: params.extraction.documentOutline ?? [],
-        validationSummary: params.extraction.validationSummary ?? null,
-        templateApplied: params.extraction.templateApplied ?? null,
-        supplementaryNotes: params.extraction.supplementaryNotes ?? {
-          vocabularyNotes: [],
-          translations: [],
-          teacherNotes: [],
-        },
-        extractedQuestionCount: params.extraction.questions.length,
-        extractedReadingGroupCount: params.extraction.readingGroups.length,
-        extractedAt: extractionTimestamp,
-      },
-    })
-    .eq("id", params.draftId)
-    .eq("school_id", params.schoolId);
-
-  if (updErr) return { error: updErr.message };
 
   // Record structured DocumentExtraction + ExtractedComponent audit trail (non-blocking if tables absent in older envs)
   try {
@@ -760,7 +771,7 @@ export async function saveExtractionOutputToDraft(params: {
         provider_name: params.providerName,
         extracted_at: extractionTimestamp,
         validation_summary: params.extraction.validationSummary ?? {},
-        document_outline: params.extraction.documentOutline ?? [],
+        document_outline: outline,
       })
       .select("id")
       .single();
@@ -772,7 +783,7 @@ export async function saveExtractionOutputToDraft(params: {
           school_id: params.schoolId,
           extraction_id: extRow.id,
           component_type: "reading_group",
-          target_id: rg.tempId,
+          target_id: groupIds.get(rg.tempId),
           source_page: rg.sourcePage,
           source_location: { page: rg.sourcePage },
           confidence: "high",
@@ -786,7 +797,7 @@ export async function saveExtractionOutputToDraft(params: {
           school_id: params.schoolId,
           extraction_id: extRow.id,
           component_type: "question",
-          target_id: q.tempId,
+          target_id: questionIds.get(q.tempId),
           source_page: q.sourcePage,
           source_location: q.sourceLocation ?? { page: q.sourcePage },
           confidence: q.extractionConfidence,
@@ -851,6 +862,7 @@ export async function publishDraftToAssignment(params: {
     return { error: "Bạn đã bật mật khẩu bài thi nhưng chưa đặt mật khẩu.", status: 400 };
   }
 
+  if (cfg.resultReleaseMode === "after_deadline" && !cfg.dueAt) return {error:"Cần chọn hạn nộp.",status:400};
   if (cfg.resultReleaseMode === "scheduled" && !cfg.resultReleaseAt) {
     return { error: "Vui lòng chọn thời điểm công bố kết quả cho chế độ hẹn giờ.", status: 400 };
   }
@@ -889,7 +901,19 @@ export async function publishDraftToAssignment(params: {
   let examVersionId: string | null = null;
 
   if (!isDocumentMode) {
-    const totalPoints = draft.questions.reduce((acc, q) => acc + Number(q.points || 0), 0);
+    const invalidKey=draft.questions.findIndex(q=>{
+      const count=q.options.filter(o=>o.isCorrect).length;
+      if(q.questionType==="single_choice") return count!==1;
+      if(q.questionType==="multiple_choice") return count===0;
+      if(q.questionType==="true_false") return count!==1 && typeof q.answerKey.boolean_value!=="boolean";
+      return false;
+    });
+    if(action!=="draft" && invalidKey>=0) return {error:"Kiểm tra đáp án câu "+(invalidKey+1)+" trước khi giao bài.",status:400};
+    const scores = draft.questions.map(questionScore);
+    const target = draft.questions.find(q=>q.scoreTarget)?.scoreTarget;
+    const maximum = target ? parseDecimalToFraction(target) : sumFractions(scores);
+    if (!validateTotalScore(scores,maximum)) return {error:"Tổng điểm từng câu không khớp. Hãy phân phối lại điểm.",status:400};
+    const totalPoints = formatFractionAsDecimal(maximum,10);
 
     const { data: newExam, error: examErr } = await supabase
       .from("exams")
@@ -923,6 +947,7 @@ export async function publishDraftToAssignment(params: {
         title,
         instructions: draft.instructions,
         total_points: totalPoints,
+        maximum_exact: maximum,
         is_locked: false,
         created_by: user.id,
       })
@@ -974,7 +999,7 @@ export async function publishDraftToAssignment(params: {
   }
 
   const legacyVisibility = (() => {
-    if (cfg.resultReleaseMode === "after_teacher_release") return "manual_release" as const;
+    if (cfg.studentResultPermission==="none" || cfg.resultReleaseMode === "scheduled" || cfg.resultReleaseMode==="after_deadline" || cfg.resultReleaseMode === "after_teacher_release") return "manual_release" as const;
     if (
       cfg.studentResultPermission === "score_and_answers" ||
       cfg.studentResultPermission === "score_answers_and_explanations"
@@ -1010,6 +1035,7 @@ export async function publishDraftToAssignment(params: {
     allowed_file_types: cfg.allowedFileTypes,
     shuffle_questions: cfg.shuffleQuestions,
     shuffle_options: cfg.shuffleOptions,
+    ...(cfg.groupShuffle ? { group_shuffle: cfg.groupShuffle } : {}),
     result_visibility: legacyVisibility,
     show_feedback: cfg.showFeedback,
     solution_visible_to_students:
@@ -1019,10 +1045,11 @@ export async function publishDraftToAssignment(params: {
     password_enabled: Boolean(cfg.passwordEnabled),
     password_hash: cfg.passwordEnabled ? cfg.passwordHash : null,
     prevent_answer_review: Boolean(cfg.preventAnswerReview),
+    review_permissions: cfg.reviewPermissions??{},
     student_result_permission: cfg.studentResultPermission,
-    result_release_mode: cfg.resultReleaseMode,
+    result_release_mode: cfg.resultReleaseMode === "after_deadline" ? "scheduled" : cfg.resultReleaseMode,
     result_release_at:
-      cfg.resultReleaseMode === "scheduled" ? cfg.resultReleaseAt : null,
+      cfg.resultReleaseMode === "after_deadline" ? cfg.dueAt : cfg.resultReleaseMode === "scheduled" ? cfg.resultReleaseAt : null,
     scoring_method: cfg.scoringMethod,
     audience_type: cfg.audienceType,
     fullscreen_monitoring: Boolean(cfg.fullscreenMonitoring),
@@ -1062,6 +1089,8 @@ export async function publishDraftToAssignment(params: {
 
   // Persist associated files (source file, main/supporting docs, solution file)
   const filesToInsert: Array<{
+    audio_order?: number;
+    reading_group_id?: string | null;
     school_id: string;
     assignment_id: string;
     uploaded_by: string;
@@ -1129,7 +1158,7 @@ export async function publishDraftToAssignment(params: {
     });
   }
 
-  for (const af of draft.extensionsJson.audioFiles) {
+  for (const [audioOrder, af] of draft.extensionsJson.audioFiles.entries()) {
     filesToInsert.push({
       school_id: user.schoolId!,
       assignment_id: assignmentId,
@@ -1140,6 +1169,8 @@ export async function publishDraftToAssignment(params: {
       mime_type: af.mimeType,
       file_size: af.fileSize,
       file_role: "listening_audio",
+      audio_order: audioOrder,
+      reading_group_id: draft.readingGroups.some((group) => group.id === af.readingGroupId) ? af.readingGroupId : null,
     });
   }
 

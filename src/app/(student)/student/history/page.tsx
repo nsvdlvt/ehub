@@ -34,7 +34,7 @@ export default async function StudentHistoryPage() {
   const { data: attempts } = await supabase
     .from("exam_attempts")
     .select(
-      "id, attempt_number, status, started_at, submitted_at, total_score, max_score, assignment:assignments(title, due_at, result_visibility, results_released)"
+      "id, attempt_number, status, started_at, submitted_at, total_score, max_score, assignment:assignments(title, due_at, result_visibility, student_result_permission, result_release_mode, result_release_at, results_released)"
     )
     .eq("school_id", user.schoolId!)
     .eq("student_id", user.id)
@@ -46,7 +46,7 @@ export default async function StudentHistoryPage() {
       att.status !== "in_progress" &&
       aObj &&
       canStudentViewScore({
-        result_visibility: aObj.result_visibility as ResultVisibilityMode,
+        ...aObj, result_visibility: aObj.result_visibility as ResultVisibilityMode,
         results_released: Boolean(aObj.results_released),
         due_at: aObj.due_at,
       });

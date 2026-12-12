@@ -3,7 +3,6 @@ import crypto from "node:crypto";
 import { getCurrentUserContext } from "@/lib/auth/session";
 import { canAccessClass, hasRole, isSchoolAdmin } from "@/lib/permissions/rbac";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(
   request: Request,
@@ -57,34 +56,28 @@ export async function POST(
         return NextResponse.json({ error: "Vui lòng nhập email" }, { status: 400 });
       }
 
-      const admin = createSupabaseAdminClient();
-      const { data: studentProfile } = await admin
-        .from("profiles")
-        .select("id, full_name, email, school_id")
-        .eq("school_id", user.schoolId)
-        .ilike("email", email)
-        .maybeSingle();
+      const { data: schoolStudents, error: lookupErr } = await supabase.rpc(
+        "lookup_school_students_for_class_invite",
+        { p_class_id: classId }
+      );
+
+      if (lookupErr) {
+        return NextResponse.json({ error: "Không thể tra cứu học sinh trong trường." }, { status: 500 });
+      }
+
+      const studentProfile = (
+        (schoolStudents ?? []) as Array<{
+          id: string;
+          email: string;
+          full_name: string;
+          student_code: string | null;
+        }>
+      ).find((s) => s.email.toLowerCase() === email);
 
       if (!studentProfile) {
         return NextResponse.json(
-          { error: "Không tìm thấy học sinh nào thuộc trường của bạn với email này." },
+          { error: "Không tìm thấy học sinh đang hoạt động nào thuộc trường của bạn với email này." },
           { status: 404 }
-        );
-      }
-
-      const { data: studentRole } = await admin
-        .from("user_roles")
-        .select("id")
-        .eq("user_id", studentProfile.id)
-        .eq("school_id", user.schoolId)
-        .eq("role", "student")
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (!studentRole) {
-        return NextResponse.json(
-          { error: "Người dùng này chưa có vai trò học sinh đang hoạt động trong trường của bạn." },
-          { status: 400 }
         );
       }
 
@@ -118,24 +111,21 @@ export async function POST(
         return NextResponse.json({ error: "Chưa có dữ liệu học sinh nào" }, { status: 400 });
       }
 
-      const admin = createSupabaseAdminClient();
-      const { data: schoolStudents } = await admin
-        .from("profiles")
-        .select("id, email, student_code")
-        .eq("school_id", user.schoolId);
+      const { data: schoolStudents, error: lookupErr } = await supabase.rpc(
+        "lookup_school_students_for_class_invite",
+        { p_class_id: classId }
+      );
+      if (lookupErr) {
+        return NextResponse.json({ error: "Không thể tra cứu danh sách học sinh" }, { status: 500 });
+      }
 
-      const { data: activeStudentRoles } = await admin
-        .from("user_roles")
-        .select("user_id")
-        .eq("school_id", user.schoolId)
-        .eq("role", "student")
-        .eq("is_active", true);
-
-      const validStudentIds = new Set((activeStudentRoles ?? []).map((r) => r.user_id));
       const byEmail = new Map<string, string>();
       const byCode = new Map<string, string>();
-      for (const s of schoolStudents ?? []) {
-        if (!validStudentIds.has(s.id)) continue;
+      for (const s of (schoolStudents ?? []) as Array<{
+        id: string;
+        email: string;
+        student_code: string | null;
+      }>) {
         byEmail.set(s.email.toLowerCase(), s.id);
         if (s.student_code) byCode.set(s.student_code.toUpperCase(), s.id);
       }

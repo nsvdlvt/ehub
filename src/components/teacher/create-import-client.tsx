@@ -183,6 +183,11 @@ export function CreateImportClient({
       setNotice(data.notice ?? "Đã hoàn tất tách câu hỏi có cấu trúc.");
       setSelectedFile(null);
 
+      if (data.draft?.questions?.length) {
+        router.replace(`/teacher/classes/${classCode}/assignments/create/${data.draft.id}/review`);
+        return;
+      }
+
       // Update URL cleanly so refreshing keeps draftId without losing extracted items
       if (data.draftId) {
         router.replace(
@@ -205,7 +210,7 @@ export function CreateImportClient({
       prev
         ? {
             ...prev,
-            questions: prev.questions.map((q) => (q.id === questionId ? updater(q) : q)),
+            questions: prev.questions.map((q) => (q.id === questionId ? { ...updater(q), extractionStatus: "confirmed" } : q)),
           }
         : prev
     );
@@ -304,6 +309,9 @@ export function CreateImportClient({
     ? (draft.extractionMeta.unclassifiedBlocks as UnclassifiedContentBlock[])
     : [];
 
+  const extractionWarnings = Array.isArray(draft?.extractionMeta?.warnings)
+    ? draft.extractionMeta.warnings.filter((warning): warning is string => typeof warning === "string")
+    : [];
   const validationSummary = (draft?.extractionMeta?.validationSummary ??
     null) as ExtractionValidationSummary | null;
 
@@ -501,7 +509,7 @@ export function CreateImportClient({
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Thích ứng đa dạng cấu trúc, không cần cấu hình trước.
+                Nền xanh dương đánh dấu đáp án. Nền vàng dưới các phương án mở đầu phần giải thích.
               </p>
             </button>
 
@@ -708,10 +716,16 @@ export function CreateImportClient({
             </div>
           )}
 
-          {(validationSummary || unclassifiedBlocks.length > 0) && (
+          {(validationSummary || unclassifiedBlocks.length > 0 || extractionWarnings.length > 0) && (
             <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-xs dark:border-amber-900/50 dark:bg-amber-950/20">
               <div className="flex flex-wrap items-center gap-3 font-medium text-amber-900 dark:text-amber-200">
-                <span>Kiểm tra cấu trúc:</span>
+                <span>{draft.questions.length} câu hỏi</span>
+                <span>{draft.readingGroups.length} đề bài chung</span>
+                <span>{draft.questions.filter((q) => q.options.some((option) => option.isCorrect)).length} câu có phương án đúng</span>
+                <span>{draft.questions.filter((q) => q.options.length > 0 && !q.options.some((option) => option.isCorrect)).length} câu chưa xác định phương án đúng</span>
+                <span>{draft.questions.filter((q) => q.explanationJson).length} câu có giải thích</span>
+                <span>{draft.questions.filter((q) => q.extractionStatus === "needs_review").length} câu cần kiểm tra</span>
+                <span>{extractionWarnings.filter((w) => w.startsWith("UNMATCHED_BLANK")).length} chỗ trống chưa liên kết</span>
                 {validationSummary?.orderingQuestionsCount ? (
                   <span>• {validationSummary.orderingQuestionsCount} câu sắp xếp</span>
                 ) : null}
@@ -730,6 +744,12 @@ export function CreateImportClient({
                 )}
               </div>
             </div>
+          )}
+
+          {extractionWarnings.length > 0 && (
+            <ul className="max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-sm text-amber-700 dark:text-amber-300">
+              {extractionWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
+            </ul>
           )}
 
           {/* Reading Groups Overview */}
@@ -840,7 +860,7 @@ export function CreateImportClient({
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-lg bg-muted px-2.5 py-1 text-xs font-bold text-foreground">
-                          {q.originalQuestionNumber ? `Câu ${q.originalQuestionNumber}` : `Câu ${idx + 1}`}
+                          {`Câu ${idx + 1}`}
                         </span>
                         {q.blankReference && (
                           <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
@@ -1016,7 +1036,7 @@ export function CreateImportClient({
                             />
                           </div>
                           <div className="space-y-1 sm:col-span-2">
-                            <label className="text-xs font-medium">Lời giải chi tiết</label>
+                            <label className="text-xs font-medium">Giải thích</label>
                             <textarea
                               rows={2}
                               value={q.explanationText}
@@ -1062,7 +1082,7 @@ export function CreateImportClient({
                                 </div>
                                 {opt.isCorrect && (
                                   <span className="shrink-0 rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white">
-                                    Đáp án đúng
+                                    ✓ Đáp án đúng
                                   </span>
                                 )}
                               </div>
@@ -1070,11 +1090,11 @@ export function CreateImportClient({
                           </div>
                         )}
 
-                        {q.explanationText && (
+                        {(q.explanationJson || q.explanationText) && (
                           <div className="rounded-lg border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-100">
                             <div className="mb-1 flex items-center gap-2">
                               <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-800 dark:text-amber-100">
-                                Lời giải chi tiết
+                                Giải thích
                               </span>
                               {q.explanationSource && (
                                 <span className="text-[11px] text-amber-800/80 dark:text-amber-300">

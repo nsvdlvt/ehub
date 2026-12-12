@@ -21,6 +21,7 @@ export interface ClassMaterialRow {
   material_type: string;
   file_name: string | null;
   external_url: string | null;
+  download_url?: string | null;
   created_at: string;
 }
 
@@ -28,11 +29,16 @@ export function ClassMaterialsClient({
   classId,
   className,
   materials,
+  category = "material",
 }: {
   classId: string;
   className: string;
   materials: ClassMaterialRow[];
+  category?: "lesson" | "material";
 }) {
+  const isLesson = category === "lesson";
+  const nounLower = isLesson ? "bài giảng" : "tài liệu";
+  const nounCap = isLesson ? "Bài giảng" : "Tài liệu";
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [title, setTitle] = useState("");
@@ -67,6 +73,7 @@ export function ClassMaterialsClient({
         fd.append("file", file);
         fd.append("title", title.trim());
         fd.append("description", description.trim());
+        fd.append("category", category);
         res = await fetch(`/api/teacher/classes/${classId}/materials`, {
           method: "POST",
           body: fd,
@@ -79,6 +86,7 @@ export function ClassMaterialsClient({
             title: title.trim(),
             description: description.trim(),
             externalUrl: externalUrl.trim(),
+            category,
           }),
         });
       }
@@ -116,18 +124,20 @@ export function ClassMaterialsClient({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Tài liệu lớp {className}</h1>
-        <p className="text-sm text-muted-foreground">
-          Tải lên bài giảng, đề cương ôn tập hoặc liên kết học liệu dành riêng cho lớp này.
+        <h1 className="text-[18px] font-semibold text-[#1e293b]">
+          {nounCap} lớp {className}
+        </h1>
+        <p className="text-[13px] text-[#858585]">
+          Quản lý và chia sẻ {nounLower}, tệp trình chiếu hoặc liên kết học liệu dành riêng cho lớp này.
         </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="h-fit">
+        <Card className="h-fit rounded-[6px] border-[#e2e4e8] shadow-none">
           <CardHeader>
-            <CardTitle className="text-base">Thêm tài liệu mới</CardTitle>
+            <CardTitle className="text-base">Thêm {nounLower} mới</CardTitle>
             <CardDescription>
-              Hỗ trợ tải tệp trực tiếp (PDF, Word, ảnh) hoặc đính kèm liên kết ngoài.
+              Hỗ trợ tải tệp trực tiếp (PDF, Word, ảnh, video) hoặc đính kèm liên kết ngoài.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -235,11 +245,15 @@ export function ClassMaterialsClient({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {item.external_url ? (
+                    {(item.external_url || item.download_url) ? (
                       <Button variant="outline" size="sm" asChild>
-                        <a href={item.external_url} target="_blank" rel="noopener noreferrer">
+                        <a
+                          href={item.external_url || item.download_url || "#"}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          Mở link
+                          {item.external_url ? "Mở link" : "Tải tệp"}
                         </a>
                       </Button>
                     ) : null}

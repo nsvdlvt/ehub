@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils/cn";
 import { toast } from "sonner";
 
 interface ExamQuestionProps {
-  attemptId: string;
+  attemptId: string | null;
   question: SanitizedStudentQuestion;
   questionNumber: number;
   answer: StudentAnswerPayload;
@@ -54,6 +54,10 @@ export function ExamQuestion({
 
   const handleFileUpload = async (file: File | undefined) => {
     if (!file) return;
+    if (attemptId === null) {
+      onAnswerChange({ ...answer, file_name: file.name });
+      return;
+    }
     setUploading(true);
     try {
       const formData = new FormData();
@@ -78,10 +82,6 @@ export function ExamQuestion({
     }
   };
 
-  const origNum =
-    typeof question.metadata?.originalQuestionNumber === "number"
-      ? question.metadata.originalQuestionNumber
-      : null;
   const blankRef =
     typeof question.metadata?.blankReference === "string"
       ? question.metadata.blankReference
@@ -92,7 +92,7 @@ export function ExamQuestion({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
         <div className="flex items-center gap-2.5">
-          <Badge variant="default">Câu {origNum ?? questionNumber}</Badge>
+          <Badge variant="default">Câu {questionNumber}</Badge>
           {blankRef ? (
             <Badge variant="outline">Chỗ trống {blankRef}</Badge>
           ) : null}

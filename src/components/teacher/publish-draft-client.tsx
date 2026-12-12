@@ -1,6 +1,8 @@
 "use client";
+import {formatFractionAsDecimal,questionScore,sumFractions} from "@/features/grading/rational";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -8,13 +10,11 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
-  Eye,
   FileSpreadsheet,
   FileText,
   KeyRound,
   Loader2,
   Plus,
-  Radio,
   Rocket,
   Save,
   Shield,
@@ -86,13 +86,10 @@ export function PublishDraftClient({
   const [savingDraftOnly, setSavingDraftOnly] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [publishedAssignmentId, setPublishedAssignmentId] = useState<string | null>(null);
+  const router = useRouter();
 
   const summary = useMemo(() => {
-    const totalPoints = draft.questions.reduce(
-      (sum, q) => sum + Number(q.points || 0),
-      0
-    );
+    const totalPoints = formatFractionAsDecimal(sumFractions(draft.questions.map(questionScore)));
     const missingAnswerCount = draft.questions.filter((q) => {
       if (q.questionType === "single_choice" || q.questionType === "multiple_choice") {
         return !q.options.some((o) => o.isCorrect);
@@ -209,7 +206,7 @@ export function PublishDraftClient({
       if (!res.ok) {
         throw new Error(data.error || "Không thể xuất bản bài tập.");
       }
-      setPublishedAssignmentId(data.assignmentId);
+      router.replace(`/teacher/classes/${classCode}/assignments`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Đã xảy ra lỗi.");
     } finally {
@@ -252,46 +249,6 @@ export function PublishDraftClient({
   const backHref = isDocument
     ? `/teacher/classes/${classCode}/assignments/create/${draft.id}/document-review`
     : `/teacher/classes/${classCode}/assignments/create/${draft.id}/extensions`;
-
-  if (publishedAssignmentId) {
-    return (
-      <div className="mx-auto max-w-2xl space-y-6 py-8">
-        <div className="space-y-4 rounded-2xl border border-emerald-300 bg-emerald-50/40 p-8 text-center dark:border-emerald-800 dark:bg-emerald-950/20">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300">
-            <CheckCircle2 className="h-8 w-8" />
-          </div>
-          <h1 className="text-2xl font-bold text-foreground">
-            {publishMode === "draft"
-              ? "Đã lưu bản nháp bài tập!"
-              : publishMode === "schedule"
-              ? "Đã lên lịch xuất bản bài tập!"
-              : "Đã xuất bản bài tập cho lớp!"}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Bài tập <strong className="text-foreground">{title}</strong> đã sẵn sàng trong
-            lớp <strong className="text-foreground">{className}</strong>.
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
-            <Link
-              href={`/teacher/classes/${classCode}/assignments/${publishedAssignmentId}/monitor`}
-              className="inline-flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
-            >
-              <Radio className="h-4 w-4" />
-              Mở màn hình Giám sát thi
-            </Link>
-            <Link
-              href={`/teacher/classes/${classCode}/assignments/${publishedAssignmentId}`}
-              className="inline-flex items-center gap-2 rounded-xl border border-border bg-background px-5 py-2.5 text-sm font-semibold hover:bg-muted"
-            >
-              <Eye className="h-4 w-4" />
-              Xem chi tiết bài tập
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 py-2">
@@ -600,9 +557,7 @@ export function PublishDraftClient({
                   className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs"
                 >
                   <option value="immediate">Ngay sau khi nộp bài</option>
-                  <option value="after_teacher_release">
-                    Sau khi giáo viên chủ động công bố
-                  </option>
+                  <option value="after_deadline">Sau hạn nộp</option>
                   <option value="scheduled">Theo lịch hẹn giờ cụ thể</option>
                 </select>
               </div>

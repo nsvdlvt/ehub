@@ -1,7 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { loadClassAssignmentCreateContext } from "@/lib/classes/assignment-create-context";
 import { loadDraftForClass } from "@/lib/classes/draft-persistence";
-import { DraftExtensionsClient } from "@/components/teacher/draft-extensions-client";
 
 export default async function TeacherClassDraftExtensionsPage({
   params,
@@ -17,11 +16,5 @@ export default async function TeacherClassDraftExtensionsPage({
     redirect(`/teacher/classes/${meta.code}/assignments/create/${draftId}/document-review`);
   }
 
-  return (
-    <DraftExtensionsClient
-      classCode={meta.code}
-      className={meta.name}
-      initialDraft={draft}
-    />
-  );
+  redirect(`/teacher/classes/${meta.code}/assignments/create/${draftId}/review?step=2`);
 }

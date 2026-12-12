@@ -1,5 +1,7 @@
+import {type RationalScore,storedScore,officialScore,formatFractionAsDecimal,compareFractions,multiplyFractions,parseDecimalToFraction} from "@/features/grading/rational";
 export interface AttemptMetricInput {
   totalScore: number;
+  exact?: RationalScore; maximum?:RationalScore; studentId?:string;
   maxScore: number;
 }
 
@@ -30,14 +32,14 @@ export function computeAssignmentAnalytics(
     };
   }
 
-  const scores = attempts.map((a) => a.totalScore);
-  const sum = scores.reduce((acc, s) => acc + s, 0);
-  const averageScore = Number((sum / scores.length).toFixed(2));
-  const highestScore = Math.max(...scores);
-  const lowestScore = Math.min(...scores);
+  const scores=attempts.map(a=>storedScore(a.exact,a.totalScore));
+  const averageScore=Number(formatFractionAsDecimal(officialScore(scores,"average")));
+  const highestScore=Number(formatFractionAsDecimal(officialScore(scores,"highest")));
+  const lowestScore=Number(formatFractionAsDecimal(scores.reduce((a,b)=>compareFractions(a,b)<0?a:b)));
+  const completed=new Set(attempts.map((a,i)=>a.studentId??i)).size;
   const completionRate =
     totalAssignedStudents > 0
-      ? Math.min(100, Number(((attempts.length / totalAssignedStudents) * 100).toFixed(1)))
+      ? Math.min(100, Number(((completed / totalAssignedStudents) * 100).toFixed(1)))
       : 100;
 
   const buckets = {
@@ -48,10 +50,11 @@ export function computeAssignmentAnalytics(
   };
 
   for (const a of attempts) {
-    const pct = a.maxScore > 0 ? (a.totalScore / a.maxScore) * 100 : 0;
-    if (pct < 50) buckets["0-49%"] += 1;
-    else if (pct < 70) buckets["50-69%"] += 1;
-    else if (pct < 85) buckets["70-84%"] += 1;
+    const max=storedScore(a.maximum,a.maxScore);
+    const below=(limit:string)=>max.numerator==="0"||compareFractions(storedScore(a.exact,a.totalScore),multiplyFractions(max,parseDecimalToFraction(limit)))<0;
+    if (below("0.5")) buckets["0-49%"] += 1;
+    else if (below("0.7")) buckets["50-69%"] += 1;
+    else if (below("0.85")) buckets["70-84%"] += 1;
     else buckets["85-100%"] += 1;
   }
 

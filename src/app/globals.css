@@ -113,3 +113,14 @@ body {
   background-color: var(--muted);
   font-weight: 600;
 }
+
+/* Full-height panels own their breadcrumbs and internal scrolling. */
+[data-shell-content]:has([data-workspace-panel]) {
+  height: 100%;
+  padding: 0;
+  max-width: none;
+}
+
+[data-shell-content]:has([data-workspace-panel]) > [data-shell-crumbs] {
+  display: none;
+}

@@ -33,12 +33,14 @@ export function AssignmentDetailClient({
   studentStatuses,
   classId,
   classCode,
+  overviewOnly = false,
 }: {
   assignment: {
     id: string;
     title: string;
     examTitle: string;
     status: string;
+    manualResults?: boolean;
     resultsReleased: boolean;
     allowResubmission?: boolean;
     durationMinutes: number;
@@ -49,6 +51,7 @@ export function AssignmentDetailClient({
   studentStatuses: StudentStatusRow[];
   classId?: string;
   classCode?: string;
+  overviewOnly?: boolean;
 }) {
   const classSlug = classCode ?? classId;
   const router = useRouter();
@@ -160,9 +163,9 @@ export function AssignmentDetailClient({
       header: "",
       className: "text-right",
       render: (row) =>
-        row.latestAttemptId ? (
+        row.latestAttemptId && row.status!=="in_progress" ? (
           <Button variant="outline" size="sm" asChild>
-            <Link href={`/teacher/grading/${row.latestAttemptId}`}>Chấm / Xem lại</Link>
+            <Link href={`/teacher/grading/${row.latestAttemptId}`}>Xem bài làm</Link>
           </Button>
         ) : (
           <span className="text-xs text-muted-foreground">Chưa có lượt làm</span>
@@ -174,6 +177,7 @@ export function AssignmentDetailClient({
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
+          {!overviewOnly && (
           <Link
             href={classSlug ? `/teacher/classes/${classSlug}/assignments` : "/teacher/assignments"}
             className="mb-2 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
@@ -181,7 +185,8 @@ export function AssignmentDetailClient({
             <ArrowLeft className="h-3.5 w-3.5" />
             {classSlug ? "Quay lại bài tập của lớp" : "Quay lại danh sách bài giao"}
           </Link>
-          <h1 className="text-2xl font-bold tracking-tight">{assignment.title}</h1>
+          )}
+          {!overviewOnly && <h1 className="text-2xl font-bold tracking-tight">{assignment.title}</h1>}
           <p className="text-sm text-muted-foreground">
             Đề thi: {assignment.examTitle} • {assignment.durationMinutes} phút • Hạn nộp{" "}
             {formatDateTime(assignment.dueAt)}
@@ -208,7 +213,7 @@ export function AssignmentDetailClient({
               Đóng nhận bài
             </Button>
           ) : null}
-          {!assignment.resultsReleased ? (
+          {assignment.manualResults && (!assignment.resultsReleased ? (
             <Button
               variant="accent"
               disabled={updating}
@@ -226,7 +231,7 @@ export function AssignmentDetailClient({
             <Badge variant="success" className="h-9 px-3">
               Đã công bố kết quả
             </Badge>
-          )}
+          ))}
           <Button
             variant="outline"
             disabled={updating}
@@ -239,6 +244,7 @@ export function AssignmentDetailClient({
           >
             {assignment.allowResubmission ? "Đang bật nộp lại" : "Cho phép nộp lại"}
           </Button>
+          {!overviewOnly && <>
           <Button variant="outline" asChild>
             <Link
               href={
@@ -250,28 +256,17 @@ export function AssignmentDetailClient({
               Giám sát trực tiếp
             </Link>
           </Button>
-          <Button
-            variant="outline"
-            disabled={updating}
-            onClick={() =>
-              patchAssignment(
-                { allowResubmission: !assignment.allowResubmission },
-                assignment.allowResubmission ? "Đã tắt nộp lại" : "Đã cho phép học sinh nộp lại"
-              )
-            }
-          >
-            {assignment.allowResubmission ? "Đang bật nộp lại" : "Cho phép nộp lại"}
-          </Button>
           <Button variant="outline" asChild>
             <Link href={`/teacher/results/${assignment.id}`}>
               <BarChart3 className="h-4 w-4" />
               Thống kê
             </Link>
           </Button>
+          </>}
         </div>
       </div>
 
-      <Card>
+      {!overviewOnly && <Card>
         <CardHeader>
           <CardTitle className="text-base">Theo dõi tiến độ học sinh</CardTitle>
           <CardDescription>
@@ -292,7 +287,7 @@ export function AssignmentDetailClient({
             }
           />
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   );
 }

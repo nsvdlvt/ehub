@@ -77,7 +77,7 @@ export function ExamRunnerClient({
   isTimed?: boolean;
   autoSubmitOnExpire?: boolean;
   fullscreenMonitoring?: boolean;
-  audioFiles?: Array<{ id: string; fileName: string; signedUrl: string | null }>;
+  audioFiles?: Array<{ id: string; fileName: string; signedUrl: string | null; readingGroupId?: string | null }>;
   questions: SanitizedStudentQuestion[];
   initialAnswers: Record<string, SavedAnswerState>;
 }) {
@@ -393,6 +393,7 @@ export function ExamRunnerClient({
   const currentQuestion = questions[currentIndex];
   const currentReadingGroup = currentQuestion?.reading_group ?? null;
   const currentReadingGroupId = currentQuestion?.reading_group_id ?? null;
+  const activeAudio = audioFiles.filter((audio) => !audio.readingGroupId || audio.readingGroupId === currentReadingGroupId);
   const siblingGroupQuestions = useMemo(() => {
     if (!currentReadingGroupId) return [];
     return questions
@@ -400,10 +401,6 @@ export function ExamRunnerClient({
         id: q.id,
         index: idx,
         groupId: q.reading_group_id,
-        origNum:
-          typeof q.metadata?.originalQuestionNumber === "number"
-            ? q.metadata.originalQuestionNumber
-            : null,
       }))
       .filter((item) => item.groupId === currentReadingGroupId);
   }, [currentReadingGroupId, questions]);
@@ -418,10 +415,11 @@ export function ExamRunnerClient({
     <div className="min-h-screen bg-background flex flex-col">
       {/* Sticky Minimal Header */}
       <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex min-h-16 flex-wrap py-2 max-w-full items-center justify-between gap-3 px-4 sm:px-6">
           <div className="min-w-0">
             <h1 className="truncate text-sm font-bold sm:text-base">{examTitle}</h1>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>{navigatorItems.length - unansweredCount}/{navigatorItems.length}</span>
               {saveState === "saving" ? (
                 <span className="inline-flex items-center gap-1 text-primary">
                   <Loader2 className="h-3 w-3 animate-spin" /> Đang lưu...
@@ -438,7 +436,7 @@ export function ExamRunnerClient({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             {currentReadingGroup ? (
               <Button
                 type="button"
@@ -532,7 +530,7 @@ export function ExamRunnerClient({
           </div>
         </div>
 
-        {audioFiles.length > 0 && (
+        {activeAudio.length > 0 && (
           <div className="border-t border-border bg-indigo-50/40 px-4 py-2 sm:px-6 dark:bg-indigo-950/20">
             <div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-800 dark:text-indigo-200">
@@ -540,7 +538,7 @@ export function ExamRunnerClient({
                 Audio nghe toàn bài:
               </span>
               <div className="flex flex-1 flex-wrap gap-3">
-                {audioFiles.map((audio) =>
+                {activeAudio.map((audio) =>
                   audio.signedUrl ? (
                     <div
                       key={audio.id}
@@ -561,9 +559,7 @@ export function ExamRunnerClient({
 
       {/* Main Content */}
       <main
-        className={`mx-auto grid w-full flex-1 gap-6 p-4 sm:p-6 lg:grid-cols-[1fr_270px] ${
-          currentReadingGroup ? "max-w-[1440px]" : "max-w-7xl"
-        }`}
+        className="grid w-full flex-1 gap-6 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_270px]"
       >
         <div
           className={
@@ -606,7 +602,7 @@ export function ExamRunnerClient({
                         : "bg-background text-foreground hover:bg-muted"
                     }`}
                   >
-                    Câu {item.origNum ?? item.index + 1}
+                    Câu {item.index + 1}
                   </button>
                 ))}
               </div>

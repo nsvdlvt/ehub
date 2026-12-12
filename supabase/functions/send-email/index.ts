@@ -165,8 +165,7 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const emails = renderAuthEmails(parsed.user, parsed.email_data, supabaseUrl);
+    const emails = renderAuthEmails(parsed.user, parsed.email_data);
     if (emails.length > 0) {
       await dispatchEmails(emails);
     }

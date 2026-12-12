@@ -44,6 +44,7 @@ import { toast } from "sonner";
 
 export interface MonitorStudentRow {
   studentId: string;
+  submissions?: Array<{ id: string; number: number }>;
   fullName: string;
   email: string;
   avatarUrl: string | null;
@@ -147,6 +148,7 @@ export function AssignmentMonitorClient({
   rows,
   classId,
   classCode,
+  gradebook = false,
 }: {
   assignmentId: string;
   assignmentTitle: string;
@@ -158,6 +160,7 @@ export function AssignmentMonitorClient({
   rows: MonitorStudentRow[];
   classId?: string;
   classCode?: string;
+  gradebook?: boolean;
 }) {
   const classSlug = classCode ?? classId ?? "";
   const router = useRouter();
@@ -174,6 +177,7 @@ export function AssignmentMonitorClient({
   );
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [gradebookSort, setGradebookSort] = useState("activity");
 
   // Reminders
   const [remindOpen, setRemindOpen] = useState(false);
@@ -407,7 +411,7 @@ export function AssignmentMonitorClient({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return liveRows.filter((r) => {
+    const matches = liveRows.filter((r) => {
       if (statusFilter === "not_started") {
         if (r.displayStatus !== "not_started" && r.displayStatus !== "overdue") return false;
       } else if (statusFilter === "in_progress") {
@@ -434,7 +438,16 @@ export function AssignmentMonitorClient({
       }
       return true;
     });
-  }, [liveRows, search, statusFilter]);
+    switch (gradebookSort) {
+      case "name": return matches.sort((a, b) => a.fullName.localeCompare(b.fullName, "vi"));
+      case "score": return matches.sort((a, b) =>
+        (b.canViewSubmission ? b.bestScore ?? -Infinity : -Infinity) -
+        (a.canViewSubmission ? a.bestScore ?? -Infinity : -Infinity)
+      );
+      case "duration": return matches.sort((a, b) => (b.durationSeconds ?? -1) - (a.durationSeconds ?? -1));
+      default: return matches;
+    }
+  }, [liveRows, search, statusFilter, gradebookSort]);
 
   const openReminder = (ids: string[]) => {
     setRemindTargetIds(ids);
@@ -566,10 +579,33 @@ export function AssignmentMonitorClient({
     return timelineEvents.filter((e) => e.event_type === timelineTypeFilter);
   }, [timelineEvents, timelineTypeFilter]);
 
+  function downloadGradebook() {
+    const rows = [
+      ["Họ và tên", "Email", "Trạng thái", "Lượt làm", "Điểm", "Điểm tối đa", "Thời lượng (giây)", "Ngày nộp", "Mất tiêu điểm", "Thoát toàn màn hình"],
+      ...filtered.map((row) => [
+        row.fullName, row.email, row.displayStatus, row.attemptNumber,
+        row.canViewSubmission ? row.bestScore : null,
+        row.canViewSubmission ? row.maxScore : null,
+        row.durationSeconds, row.submittedAt, row.focusLossCount, row.fullscreenExitCount,
+      ]),
+    ];
+    const csv = rows.map((row) => row.map((value) => {
+      const raw = String(value ?? "");
+      const safe = typeof value === "string" && /^[\s]*[=+@-]|^[\t\r\n]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    }).join(",")).join("\r\n");
+
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `bang-diem-${assignmentId}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {!gradebook && <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <Link
             href={
@@ -608,6 +644,8 @@ export function AssignmentMonitorClient({
         </Button>
       </div>
 
+      }
+
       {/* Transparency banner */}
       <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200 flex items-center gap-2">
         <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
@@ -617,7 +655,7 @@ export function AssignmentMonitorClient({
       </div>
 
       {/* Summary KPIs */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      {!gradebook && <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <DashboardCard title="Tổng học sinh" value={counts.total} icon={Users} />
         <DashboardCard title="Chưa thi" value={counts.notStarted} icon={Clock} />
         <DashboardCard title="Đang thi" value={counts.inProgress} icon={PlayCircle} />
@@ -630,6 +668,8 @@ export function AssignmentMonitorClient({
         />
       </div>
 
+      }
+
       {/* Filter Toolbar */}
       <FilterBar className="flex-wrap">
         <SearchInput
@@ -641,15 +681,16 @@ export function AssignmentMonitorClient({
         <div className="flex flex-wrap gap-1.5">
           {[
             { value: "all", label: `Tất cả (${liveRows.length})` },
-            { value: "not_started", label: `Chưa thi (${counts.notStarted})` },
-            { value: "in_progress", label: `Đang thi (${counts.inProgress})` },
+            { value: "not_started", label: `Chưa làm (${counts.notStarted})` },
+            { value: "in_progress", label: `Đang làm (${counts.inProgress})` },
             { value: "submitted", label: `Đã nộp (${counts.submitted})` },
-            { value: "graded", label: `Đã chấm (${counts.graded})` },
+            ...(!gradebook || counts.graded ? [{ value: "graded", label: `Đã chấm (${counts.graded})` }] : []),
             { value: "alerts", label: `Cảnh báo (${counts.alerts})` },
           ].map((tab) => (
             <button
               key={tab.value}
               type="button"
+              aria-pressed={statusFilter === tab.value}
               onClick={() => setStatusFilter(tab.value)}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 statusFilter === tab.value
@@ -661,10 +702,72 @@ export function AssignmentMonitorClient({
             </button>
           ))}
         </div>
+        {gradebook && (
+          <div className="flex flex-wrap gap-2">
+            <select value={gradebookSort} onChange={(event) => setGradebookSort(event.target.value)}
+              aria-label="Sắp xếp bảng điểm" className="rounded-md border bg-background px-2 text-xs">
+              <option value="activity">Theo hoạt động</option>
+              <option value="name">Họ và tên</option>
+              <option value="score">Điểm cao đến thấp</option>
+              <option value="duration">Thời lượng dài đến ngắn</option>
+            </select>
+            <Button type="button" size="sm" variant="outline" disabled={!filtered.length} onClick={downloadGradebook}>Xuất CSV</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => window.print()}>In bảng điểm</Button>
+            <Button type="button" size="sm" variant="outline" disabled={!incompleteStudentIds.length}
+              onClick={() => openReminder(incompleteStudentIds)}>Nhắc nộp bài</Button>
+          </div>
+        )}
       </FilterBar>
 
       {/* Responsive Card Grid */}
-      {filtered.length === 0 ? (
+      {gradebook ? (
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-muted text-xs">
+              <tr>{["#", "Họ và tên", "Trạng thái", "Lượt làm", "Điểm", "Thời lượng", "Ngày nộp", "Rời khỏi", "Bài làm"].map((label) =>
+                <th scope="col" className="whitespace-nowrap px-3 py-3 font-medium" key={label}>{label}</th>
+              )}</tr>
+            </thead>
+            <tbody className="divide-y">
+              {filtered.length === 0 && <tr><td colSpan={9} className="py-14 text-center text-muted-foreground">Không có học sinh trong mục này</td></tr>}
+              {filtered.map((row, index) => (
+                <tr key={row.studentId} className="hover:bg-muted/30">
+                  <td className="px-3 py-2">{index + 1}</td>
+                  <th scope="row" className="px-3 py-2 font-medium">{row.fullName}</th>
+                  <td className="px-3 py-2">{badgeForStatus(row.displayStatus)}</td>
+                  <td className="px-3 py-2">{row.attemptNumber}</td>
+                  <td className="px-3 py-2">{row.canViewSubmission && row.bestScore !== null ? formatScore(row.bestScore, row.maxScore) : "—"}</td>
+                  <td className="px-3 py-2">{row.durationSeconds == null ? "—" : `${Math.floor(row.durationSeconds / 60)}p ${row.durationSeconds % 60}s`}</td>
+                  <td className="px-3 py-2">{row.submittedAt ? formatDateTime(row.submittedAt) : "—"}</td>
+                  <td className="px-3 py-2">{row.latestAttemptId ? (
+                    <button type="button" className="text-primary underline underline-offset-4" aria-label={`Lịch sử giám sát của ${row.fullName}`}
+                      onClick={() => {
+                        setTimelineRow(row);
+                        setTimelineTypeFilter("all");
+                        void loadTimeline(row.latestAttemptId!);
+                      }}>{row.focusLossCount + row.fullscreenExitCount}</button>
+                  ) : "—"}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {row.submissions?.map((attempt) => (
+                        <Link key={attempt.id} className="whitespace-nowrap text-primary underline underline-offset-4"
+                          href={`/teacher/grading/${attempt.id}`}>Lượt {attempt.number}</Link>
+                      ))}
+                      <button type="button" aria-label={`Ghi chú cho ${row.fullName}`} className="rounded p-1 hover:bg-muted"
+                        onClick={() => {
+                          setNoteRow(row);
+                          setNoteText(row.teacherNote ?? "");
+                        }}>
+                        <MessageSquarePlus className="size-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={AlertCircle}
           title="Không có học sinh phù hợp"
@@ -732,7 +835,7 @@ export function AssignmentMonitorClient({
                               {formatScore(row.bestScore, row.maxScore)} (Lượt {row.attemptNumber})
                             </span>
                           ) : (
-                            <span>Chưa chấm (Lượt {row.attemptNumber})</span>
+                            <span>Đã nộp (Lượt {row.attemptNumber})</span>
                           )
                         ) : (
                           "—"

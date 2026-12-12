@@ -46,6 +46,15 @@ export async function POST(
       return NextResponse.json({ error: "Không tìm thấy bản nháp." }, { status: 404 });
     }
 
+    if (existing.status !== "draft" || existing.creationMode !== "interactive_import") {
+      return NextResponse.json({ error: "Chỉ có thể tách đề trong bản nháp nhập câu hỏi." }, { status: 409 });
+    }
+    if (existing.questions.some((question) => question.extractionStatus === "confirmed")) {
+      return NextResponse.json({
+        error: "Bản nháp có câu hỏi đã xác nhận. Hãy tạo bản nháp mới để tách lại tài liệu.",
+      }, { status: 409 });
+    }
+
     const supabase = await createSupabaseServerClient();
     const contentType = request.headers.get("content-type") ?? "";
     let sourceFileItem: AssignmentDraftFileItem | null = existing.sourceFile;
@@ -185,10 +194,15 @@ export async function POST(
       templateContext
     );
 
+    if (existing.questions.length > 0 && result.extraction.questions.length === 0) {
+      return NextResponse.json({ error: result.notice }, { status: 422 });
+    }
+
     const saved = await saveExtractionOutputToDraft({
       schoolId: user.schoolId,
       draftId,
       sourceFile: sourceFileItem,
+      expectedUpdatedAt: existing.updatedAt,
       extraction: result.extraction,
       importSettings,
       notice: result.notice,

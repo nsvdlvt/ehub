@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { FileUploader } from "@/components/shared/file-uploader";
 import { QUESTION_TYPE_LABELS } from "@/constants/app";
+import { RichTextEditor } from "@/components/question/rich-text-editor";
 import type { ParsedImportedQuestion } from "@/features/imports/ocr-provider";
 import type { QuestionType } from "@/types/database";
 import { toast } from "sonner";
@@ -95,7 +96,7 @@ export function ExamImportClient({
                 prompt_text: "",
                 points: 1,
                 options: [
-                  { label: "A", content_text: "", is_correct: true },
+                  { label: "A", content_text: "", is_correct: false },
                   { label: "B", content_text: "", is_correct: false },
                   { label: "C", content_text: "", is_correct: false },
                   { label: "D", content_text: "", is_correct: false },
@@ -336,7 +337,9 @@ export function ExamImportClient({
                                         ...item,
                                         options: item.options.map((o, oi) => ({
                                           ...o,
-                                          is_correct: oi === optIdx,
+                                          is_correct: item.question_type === "multiple_choice"
+                                            ? oi === optIdx ? !o.is_correct : o.is_correct
+                                            : oi === optIdx,
                                         })),
                                       }
                                     : item
@@ -345,11 +348,11 @@ export function ExamImportClient({
                             }
                             className={`h-8 w-8 shrink-0 rounded-lg border text-xs font-bold cursor-pointer ${
                               opt.is_correct
-                                ? "border-emerald-500 bg-emerald-500 text-white"
+                                ? "border-blue-500 bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-100"
                                 : "border-border bg-muted"
                             }`}
                           >
-                            {opt.label}
+                            {opt.is_correct ? "✓ " : ""}{opt.label}
                           </button>
                           <Input
                             value={opt.content_text}
@@ -374,6 +377,18 @@ export function ExamImportClient({
                       ))}
                     </div>
                   ) : null}
+                  {q.warnings?.map((warning) => (
+                    <p key={warning} className="text-xs text-amber-700 dark:text-amber-300">{warning}</p>
+                  ))}
+                  <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/30">
+                    <p className="text-xs font-semibold">Giải thích</p>
+                    <RichTextEditor
+                      compact
+                      value={q.explanation_json ?? { type: "doc", content: [{ type: "paragraph" }] }}
+                      onChange={(doc) => setQuestions((previous) => previous.map((item, index) =>
+                        index === qIdx ? { ...item, explanation_json: doc } : item))}
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -390,7 +405,7 @@ export function ExamImportClient({
                       prompt_text: "",
                       points: 1,
                       options: [
-                        { label: "A", content_text: "", is_correct: true },
+                        { label: "A", content_text: "", is_correct: false },
                         { label: "B", content_text: "", is_correct: false },
                         { label: "C", content_text: "", is_correct: false },
                         { label: "D", content_text: "", is_correct: false },

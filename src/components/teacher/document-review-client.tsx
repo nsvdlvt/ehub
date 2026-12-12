@@ -91,7 +91,7 @@ export function DocumentReviewClient({
 
       {/* Left: Document Viewer | Right: Information & Submission Settings */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-8">
+        <div className="space-y-4 lg:col-span-6 lg:min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card p-3">
             <div className="flex flex-wrap gap-1.5">
               {visibleFiles.map((f) => (
@@ -140,7 +140,7 @@ export function DocumentReviewClient({
         </div>
 
         {/* Right Info & Submission Rules */}
-        <aside className="space-y-5 rounded-2xl border border-border bg-card p-5 lg:col-span-4">
+        <aside className="space-y-5 rounded-2xl border border-border bg-card p-5 lg:col-span-6 lg:min-w-0 lg:max-h-[calc(100dvh-15rem)] lg:overflow-y-auto">
           <div className="space-y-1 border-b border-border pb-3">
             <span className="inline-flex items-center gap-1 rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
               <FileSpreadsheet className="h-3.5 w-3.5" />

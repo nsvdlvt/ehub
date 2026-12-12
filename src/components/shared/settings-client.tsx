@@ -90,6 +90,7 @@ export function SettingsClient({
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [newPassword, setNewPassword] = useState("");
+  const [passwordCode, setPasswordCode] = useState<string | null>(null);
   const [confirmPassword, setConfirmPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
 
@@ -180,6 +181,16 @@ export function SettingsClient({
     }
   };
 
+  const sendPasswordCode = async (supabase: ReturnType<typeof createSupabaseBrowserClient>) => {
+    const { error } = await supabase.auth.reauthenticate();
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    setPasswordCode("");
+    toast.success("Đã gửi mã xác thực bảo mật tới email của bạn.");
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 8) {
@@ -193,12 +204,20 @@ export function SettingsClient({
     setSavingPassword(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword,
+        nonce: passwordCode ?? undefined,
+      });
+      if (error?.code === "reauthentication_needed" && passwordCode === null) {
+        await sendPasswordCode(supabase);
+        return;
+      }
       if (error) {
         toast.error(error.message);
         return;
       }
       setNewPassword("");
+      setPasswordCode(null);
       setConfirmPassword("");
       toast.success("Đã cập nhật mật khẩu thành công");
     } finally {
@@ -446,6 +465,32 @@ export function SettingsClient({
                 />
               </div>
             </div>
+            {passwordCode !== null ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="password-code">Mã xác thực bảo mật</Label>
+                <Input
+                  id="password-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6,10}"
+                  maxLength={10}
+                  value={passwordCode}
+                  onChange={(event) => setPasswordCode(event.target.value.replace(/\D/g, ""))}
+                  required
+                />
+                <Button type="button" variant="ghost" disabled={savingPassword} onClick={async () => {
+                  setSavingPassword(true);
+                  try {
+                    await sendPasswordCode(createSupabaseBrowserClient());
+                  } finally {
+                    setSavingPassword(false);
+                  }
+                }}>
+                  Gửi lại mã
+                </Button>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between">
               <Badge variant="outline" className="gap-1.5">
                 <Shield className="h-3 w-3 text-accent" />

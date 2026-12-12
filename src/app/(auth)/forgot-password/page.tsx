@@ -33,9 +33,7 @@ export default function ForgotPasswordPage() {
 
   const sendRecoveryCode = async (email: string) => {
     const supabase = createSupabaseBrowserClient();
-    return supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/auth/confirm?next=/reset-password`,
-    });
+    return supabase.auth.resetPasswordForEmail(email);
   };
 
   const onSubmit = async (values: ForgotFormValues) => {

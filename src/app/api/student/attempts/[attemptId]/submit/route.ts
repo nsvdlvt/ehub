@@ -33,7 +33,7 @@ export async function POST(
       return NextResponse.json({ error: "Không tìm thấy lượt làm bài" }, { status: 404 });
     }
 
-    if (!autoSubmit) {
+    if (new Date(attempt.expires_at).getTime() > Date.now()) {
       const { data: assign } = await supabase
         .from("assignments")
         .select("is_timed, allow_early_submit")

@@ -92,7 +92,7 @@ function LoginForm() {
       if (error || !data.user) {
         const message = error?.message ?? "Email hoặc mật khẩu không chính xác.";
         setServerError(message);
-        if (message.toLowerCase().includes("email not confirmed")) {
+        if (error?.code === "email_not_confirmed") {
           setUnconfirmedEmail(values.email);
         }
         return;
@@ -273,6 +273,9 @@ function LoginForm() {
           </Button>
         </form>
 
+        <Link href="/auth/confirm" className="block text-center text-sm font-semibold text-primary hover:underline">
+          Nhập mã từ email
+        </Link>
         <p className="text-center text-sm text-muted-foreground">
           Chưa có tài khoản EHub?{" "}
           <Link href="/register" className="font-semibold text-primary hover:underline">

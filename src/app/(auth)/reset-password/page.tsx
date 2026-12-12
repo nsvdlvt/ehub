@@ -43,7 +43,8 @@ export default function ResetPasswordPage() {
       }
 
       toast.success("Cập nhật mật khẩu thành công");
-      router.push("/login");
+      const fromInvite = new URLSearchParams(window.location.search).get("from") === "invite";
+      router.push(fromInvite ? "/onboarding" : "/login");
       router.refresh();
     } catch (err) {
       setServerError(

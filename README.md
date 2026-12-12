@@ -92,10 +92,16 @@ Run the SQL files in `supabase/migrations/` in chronological order in your Supab
 3. In **Supabase Dashboard → Authentication → Providers → Google**, enable Google and paste your `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 4. Under **Supabase Dashboard → Authentication → URL Configuration**, add:
    - Site URL: `http://localhost:3000` (or your production domain)
-   - Redirect URLs: `http://localhost:3000/auth/callback` and `http://localhost:3000/auth/confirm`
+   - Redirect URL: `http://localhost:3000/auth/callback`
 5. Note: Signing in with Google does **not** automatically grant teacher or student permissions. First-time OAuth users are routed to `/onboarding` to verify their school join code or invitation code.
 
-### 5. Run the Development Server & Tests
+### 5. Configure Authentication Email Codes
+
+Keep email confirmations enabled. If the project uses the Send Email Hook, deploy the updated `supabase/functions/send-email` Edge Function and keep it connected to the hook. The function sends codes for sign-up, recovery, email sign-in, invitations, email changes, and reauthentication.
+
+If the project uses Supabase email templates, use the HTML in `supabase/templates/confirm-signup.html` and `supabase/templates/reset-password.html` for Confirm signup and Reset password. For Invite user, Magic link, Change email address, and Reauthentication, set each template body to display `{{ .Token }}` and remove the confirmation link. Direct recipients of invitations, sign-in codes, and email change codes to `{{ .SiteURL }}/auth/confirm` to enter their code. Direct recipients of security codes back to the password form that requested the code.
+
+### 6. Run the Development Server & Tests
 ```bash
 npm run dev
 npm test
@@ -113,7 +119,7 @@ npm run build
   - Dashboard metrics, recent submissions, upcoming exams, and audit activity log.
   - Class management (`/teacher/classes`, `/teacher/classes/[id]`) with year/grade filters, student search, email enrollment, class invite generation, and class exam history.
   - Exam & Question Editor (`/teacher/exams`, `/teacher/exams/create`, `/teacher/exams/[id]/edit`, `/teacher/exams/[id]/preview`) with Tiptap rich text, tables, KaTeX math formulas, image/audio Storage uploads, drag-and-drop question ordering (`@dnd-kit`), all 9 question types, duplication, draft deletion, and automatic immutable versioning when locked.
-  - Document Import (`/teacher/exams/import`) with Supabase Storage upload, real `.docx` parsing via `mammoth`, and clean OCR provider interface with honest manual review fallback.
+  - Document Import (`/teacher/exams/import`) with Supabase Storage upload, structured `.docx` parsing, and clean OCR provider interface with honest manual review fallback.
   - Assignments (`/teacher/assignments`, `/teacher/assignments/create`, `/teacher/assignments/[id]`) targeting classes/students, scheduling, attempt limits, result visibility modes, and Realtime student notifications.
   - Grading & Analytics (`/teacher/grading`, `/teacher/grading/[id]`, `/teacher/results/[id]`) with automatic objective grading, manual essay/file grading, score adjustments, audit history, Recharts charts, and CSV export.
 - **Student Workspace (`/student/*`)**:
@@ -123,4 +129,13 @@ npm run build
 ## Features Requiring External Configuration / API Credentials
 - **Supabase Project (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`)**: Required for live database persistence, authentication, Realtime, and Storage uploads.
 - **Google OAuth (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`)**: Required in Supabase Auth Provider settings before Google Sign-In can complete end-to-end.
-- **External PDF/Image OCR (`OCR_API_KEY`, `AI_API_KEY`)**: `.docx` text extraction works out-of-the-box on the server via `mammoth`. PDF and image OCR require configuring an external OCR endpoint in `src/features/imports/ocr-provider.ts` with `OCR_API_KEY`; without it, the platform honestly falls back to manual review using the stored document.
+- **External PDF/Image OCR (`OCR_API_KEY`, `AI_API_KEY`)**: `.docx` text extraction works out-of-the-box on the server through the Word document XML. PDF and image OCR require configuring an external OCR endpoint in `src/features/imports/ocr-provider.ts` with `OCR_API_KEY`; without it, the platform honestly falls back to manual review using the stored document.
+
+### Document extraction highlights
+
+| Word background color | EHub automatic detection |
+| --- | --- |
+| Blue within an answer option | Correct answer |
+| Yellow below the answer options | Start of the explanation |
+
+The explanation can continue across uncolored blocks until the next question, shared passage, or section. Check the teacher preview for missing or conflicting marks. A text-only PDF or TXT import requires manual verification of the original highlight colors. Stored custom templates retain their configured colors and can explicitly opt into font colors. This convention applies when extracting a document and does not change previously confirmed assignments.

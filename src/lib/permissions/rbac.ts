@@ -158,17 +158,32 @@ export async function canAccessAssignment(
 
     const { data: allTargets } = await supabase
       .from("assignment_targets")
-      .select("target_type, class_id, student_id")
+      .select("target_type, class_id, student_id, group_id")
       .eq("assignment_id", assignmentId);
 
     if (!allTargets || allTargets.length === 0) {
       return Boolean(assignment.class_id && classIds.includes(assignment.class_id));
     }
 
+    const groupIds = allTargets
+      .filter((t) => t.target_type === "group" && t.group_id)
+      .map((t) => t.group_id as string);
+
+    let studentGroupIds = new Set<string>();
+    if (groupIds.length > 0) {
+      const { data: groupMembers } = await supabase
+        .from("class_study_group_members")
+        .select("group_id")
+        .eq("student_id", user.id)
+        .in("group_id", groupIds);
+      studentGroupIds = new Set((groupMembers ?? []).map((g) => g.group_id));
+    }
+
     return allTargets.some(
       (t) =>
         (t.target_type === "student" && t.student_id === user.id) ||
-        (t.target_type === "class" && t.class_id && classIds.includes(t.class_id))
+        (t.target_type === "class" && t.class_id && classIds.includes(t.class_id)) ||
+        (t.target_type === "group" && t.group_id && studentGroupIds.has(t.group_id))
     );
   }
 

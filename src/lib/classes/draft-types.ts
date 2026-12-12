@@ -1,3 +1,4 @@
+import type { ScoreSettings } from "@/features/grading/rational";
 import type {
   AssignmentDraftFileItem,
   CreationMode,
@@ -30,6 +31,7 @@ export interface DraftConfigJson {
   allowedFileTypes: string[];
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
+  groupShuffle?: Record<string, { questions?: boolean; options?: boolean }>;
   resultVisibility: ResultVisibilityMode;
   showFeedback: boolean;
   solutionVisibleToStudents: boolean;
@@ -40,6 +42,7 @@ export interface DraftConfigJson {
   passwordSet: boolean;
   passwordHash: string | null;
   preventAnswerReview: boolean;
+  reviewPermissions?: Record<string,boolean>;
   studentResultPermission: StudentResultPermission;
   resultReleaseMode: ResultReleaseMode;
   resultReleaseAt: string | null;
@@ -106,7 +109,7 @@ export interface HydratedDraftOption {
   isCorrect: boolean;
 }
 
-export interface HydratedDraftQuestion {
+export interface HydratedDraftQuestion extends ScoreSettings {
   id: string;
   readingGroupId: string | null;
   questionType: QuestionType;

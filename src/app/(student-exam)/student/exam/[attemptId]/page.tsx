@@ -17,7 +17,7 @@ export default async function StudentExamRunnerPage({
   const { data: attempt } = await supabase
     .from("exam_attempts")
     .select(
-      "id, school_id, student_id, assignment_id, status, expires_at, assignment:assignments(title, shuffle_options, assignment_mode, is_timed, auto_submit_on_expire, fullscreen_monitoring, is_exam, class:classes(code))"
+      "id, school_id, student_id, assignment_id, status, expires_at, assignment:assignments(title, shuffle_options, assignment_mode, is_timed, auto_submit_on_expire, fullscreen_monitoring, class:classes(code))"
     )
     .eq("id", attemptId)
     .eq("student_id", user.id)
@@ -104,9 +104,10 @@ export default async function StudentExamRunnerPage({
   // Load full-exam listening audio files cleanly with short-lived signed URLs
   const { data: audioRows } = await supabase
     .from("assignment_files")
-    .select("id, file_name, storage_path")
+    .select("id, file_name, storage_path, reading_group_id")
     .eq("assignment_id", attempt.assignment_id)
     .eq("file_role", "listening_audio")
+    .order("audio_order", { ascending: true })
     .order("created_at", { ascending: true });
 
   const audioFiles = await Promise.all(
@@ -117,6 +118,7 @@ export default async function StudentExamRunnerPage({
       return {
         id: f.id,
         fileName: f.file_name,
+        readingGroupId: f.reading_group_id as string | null,
         signedUrl: signed?.signedUrl ?? null,
       };
     })

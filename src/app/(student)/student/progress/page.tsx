@@ -18,7 +18,7 @@ export default async function StudentProgressPage() {
     supabase
       .from("exam_attempts")
       .select(
-        "id, exam_version_id, total_score, max_score, submitted_at, status, assignment:assignments(title, due_at, result_visibility, results_released, exam:exams(subject:subjects(name)))"
+        "id, exam_version_id, total_score, max_score, submitted_at, status, assignment:assignments(title, due_at, result_visibility, prevent_answer_review, review_permissions, student_result_permission, result_release_mode, result_release_at, results_released, exam:exams(subject:subjects(name)))"
       )
       .eq("student_id", user.id)
       .eq("school_id", schoolId)
@@ -42,7 +42,7 @@ export default async function StudentProgressPage() {
     if (!aObj) continue;
 
     const policy = {
-      result_visibility: aObj.result_visibility as ResultVisibilityMode,
+      ...aObj, result_visibility: aObj.result_visibility as ResultVisibilityMode,
       results_released: Boolean(aObj.results_released),
       due_at: aObj.due_at,
     };
@@ -69,7 +69,7 @@ export default async function StudentProgressPage() {
       subjectMap.set(subjName, curr);
     }
 
-    if (canStudentViewCorrectAnswers(policy)) {
+    if (aObj.review_permissions?.status!==false && canStudentViewCorrectAnswers(policy)) {
       answerVisibleAttemptIds.push(att.id);
     }
   }
@@ -89,19 +89,21 @@ export default async function StudentProgressPage() {
     .filter((s) => s.avgPct >= 75)
     .sort((a, b) => b.avgPct - a.avgPct);
 
-  // Compute topic/tag accuracy only for attempts where answers are released (RLS enforced!)
+  // Compute topic/tag accuracy only for attempts where answers are released (enforced in SECURITY DEFINER RPC)
   const weakTopics: Array<{ topic: string; accuracyPct: number; attempts: number }> = [];
   if (answerVisibleAttemptIds.length > 0) {
-    const { data: answers } = await supabase
-      .from("student_answers")
-      .select("is_correct, question:questions(tags)")
-      .in("attempt_id", answerVisibleAttemptIds);
+    const { data: answers } = await supabase.rpc(
+      "get_my_released_topic_accuracy",
+      { p_attempt_ids: answerVisibleAttemptIds }
+    );
 
     const topicMap = new Map<string, { total: number; correct: number }>();
-    for (const ans of answers ?? []) {
+    for (const ans of (answers ?? []) as Array<{
+      is_correct: boolean | null;
+      tags: string[] | null;
+    }>) {
       if (ans.is_correct === null) continue;
-      const qObj = Array.isArray(ans.question) ? ans.question[0] : ans.question;
-      const tags = Array.isArray(qObj?.tags) && qObj.tags.length > 0 ? qObj.tags : [];
+      const tags = Array.isArray(ans.tags) && ans.tags.length > 0 ? ans.tags : [];
       for (const tag of tags) {
         const curr = topicMap.get(tag) ?? { total: 0, correct: 0 };
         curr.total += 1;

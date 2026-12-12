@@ -25,6 +25,7 @@ export async function POST(
       const file = formData.get("file") as File | null;
       const title = String(formData.get("title") ?? "").trim();
       const description = String(formData.get("description") ?? "").trim();
+      const category = String(formData.get("category") ?? "") === "lesson" ? "lesson" : "material";
 
       if (!file || !title) {
         return NextResponse.json(
@@ -56,6 +57,7 @@ export async function POST(
           uploaded_by: user.id,
           title,
           description: description || null,
+          category,
           material_type: "file",
           storage_bucket: "class-materials",
           storage_path: storagePath,
@@ -76,6 +78,7 @@ export async function POST(
     const title = String(body.title ?? "").trim();
     const externalUrl = String(body.externalUrl ?? "").trim();
     const description = String(body.description ?? "").trim();
+    const category = body.category === "lesson" ? "lesson" : "material";
 
     if (!title || !externalUrl) {
       return NextResponse.json(
@@ -92,6 +95,7 @@ export async function POST(
         uploaded_by: user.id,
         title,
         description: description || null,
+        category,
         material_type: "link",
         external_url: externalUrl,
       })

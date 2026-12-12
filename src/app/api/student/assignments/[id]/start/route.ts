@@ -3,9 +3,11 @@ import { getCurrentUserContext } from "@/lib/auth/session";
 import { canAccessAssignment, hasRole } from "@/lib/permissions/rbac";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { verifyAssignmentPassword } from "@/lib/security/assignment-password";
+import { finalizeAndGradeAttempt } from "@/features/submissions/submit-attempt";
 import {
   buildOptionOrderMap,
   shuffleQuestionsPreservingReadingGroups,
+  shuffleWithinReadingGroups,
 } from "@/features/grading/exam-policies";
 
 export async function POST(
@@ -61,10 +63,10 @@ export async function POST(
       );
     }
 
-    // Resume existing in-progress attempt if present
+    // Resume existing in-progress attempt if present (and auto-finalize if already expired)
     const { data: existingAttempts } = await supabase
       .from("exam_attempts")
-      .select("id, attempt_number, status")
+      .select("id, attempt_number, status, expires_at")
       .eq("assignment_id", assignmentId)
       .eq("student_id", user.id)
       .order("attempt_number", { ascending: false });
@@ -73,7 +75,20 @@ export async function POST(
       (a) => a.status === "in_progress"
     );
     if (inProgress) {
-      return NextResponse.json({ attemptId: inProgress.id });
+      if (
+        assignment.is_timed &&
+        assignment.auto_submit_on_expire !== false &&
+        inProgress.expires_at &&
+        new Date(inProgress.expires_at) <= now
+      ) {
+        await finalizeAndGradeAttempt({
+          attemptId: inProgress.id,
+          schoolId: user.schoolId,
+          submissionMode: "auto_submitted",
+        });
+      } else {
+        return NextResponse.json({ attemptId: inProgress.id });
+      }
     }
 
     const completedCount = (existingAttempts ?? []).length;
@@ -125,13 +140,18 @@ export async function POST(
             option_ids?: string[];
           }>)
         : [];
+      const groupShuffle = (assignment.group_shuffle ?? undefined) as Record<string, { questions?: boolean; options?: boolean }> | undefined;
+      const ordered = shuffleWithinReadingGroups(
+        questions,
+        (id) => groupShuffle?.[id]?.questions ?? (groupShuffle !== undefined && assignment.shuffle_questions)
+      );
       orderedIds = assignment.shuffle_questions
-        ? shuffleQuestionsPreservingReadingGroups(questions)
-        : questions.map((q) => q.id);
+        ? shuffleQuestionsPreservingReadingGroups(ordered)
+        : ordered.map((q) => q.id);
 
-      if (assignment.shuffle_options) {
-        optionOrderMap = buildOptionOrderMap(questions);
-      }
+      optionOrderMap = buildOptionOrderMap(questions.filter((q) =>
+        (q.reading_group_id ? groupShuffle?.[q.reading_group_id]?.options : undefined) ?? assignment.shuffle_options
+      ));
 
       const sumPts = questions.reduce((sum, q) => sum + Number(q.points ?? 0), 0);
       if (questions.length > 0) maxScore = sumPts;

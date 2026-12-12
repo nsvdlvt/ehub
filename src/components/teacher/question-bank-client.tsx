@@ -45,6 +45,7 @@ import { SearchInput } from "@/components/shared/search-input";
 import { FilterBar } from "@/components/shared/filter-bar";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import type { ParsedImportedQuestion } from "@/features/imports/ocr-provider";
 import { RichTextEditor } from "@/components/question/rich-text-editor";
 import { RichTextRenderer } from "@/components/shared/rich-text-renderer";
 import { FileUploader } from "@/components/shared/file-uploader";
@@ -173,14 +174,7 @@ export function QuestionBankClient({
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
-  const [importedQuestions, setImportedQuestions] = useState<
-    Array<{
-      question_type: QuestionType;
-      prompt_text: string;
-      points: number;
-      options: Array<{ label: string; content_text: string; is_correct: boolean }>;
-    }>
-  >([]);
+  const [importedQuestions, setImportedQuestions] = useState<ParsedImportedQuestion[]>([]);
   const [importSubjectId, setImportSubjectId] = useState("none");
   const [importFolderId, setImportFolderId] = useState("none");
 
@@ -524,7 +518,7 @@ export function QuestionBankClient({
                 prompt_text: "",
                 points: 1,
                 options: [
-                  { label: "A", content_text: "", is_correct: true },
+                  { label: "A", content_text: "", is_correct: false },
                   { label: "B", content_text: "", is_correct: false },
                   { label: "C", content_text: "", is_correct: false },
                   { label: "D", content_text: "", is_correct: false },
@@ -1404,6 +1398,42 @@ export function QuestionBankClient({
                         )
                       }
                     />
+                    <div className="flex flex-wrap gap-2">
+                      {q.options.map((option, optionIndex) => (
+                        <button
+                          key={optionIndex}
+                          type="button"
+                          aria-pressed={option.is_correct}
+                          onClick={() => setImportedQuestions((prev) => prev.map((item, i) =>
+                            i === idx ? {
+                              ...item,
+                              options: item.options.map((opt, oi) => ({
+                                ...opt,
+                                is_correct: item.question_type === "multiple_choice"
+                                  ? oi === optionIndex ? !opt.is_correct : opt.is_correct
+                                  : oi === optionIndex && !opt.is_correct,
+                              })),
+                            } : item))}
+                          className={`rounded-md border px-2 py-1 text-xs ${option.is_correct
+                            ? "border-blue-400 bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-100"
+                            : "border-border"}`}
+                        >
+                          {option.is_correct ? "✓ " : ""}{option.label}. {option.content_text}
+                        </button>
+                      ))}
+                    </div>
+                    {q.warnings?.map((warning) => (
+                      <p key={warning} className="text-xs text-amber-700 dark:text-amber-300">{warning}</p>
+                    ))}
+                    <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/30">
+                      <p className="text-xs font-semibold">Giải thích</p>
+                      <RichTextEditor
+                        compact
+                        value={q.explanation_json ?? makeDoc("")}
+                        onChange={(doc) => setImportedQuestions((prev) => prev.map((item, i) =>
+                          i === idx ? { ...item, explanation_json: doc } : item))}
+                      />
+                    </div>
                   </div>
                 ))}
 

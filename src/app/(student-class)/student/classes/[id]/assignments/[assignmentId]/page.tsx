@@ -112,7 +112,7 @@ export default async function StudentClassAssignmentDetailPage({
         subjectName={overviewMeta?.subject_name ?? subjObj?.name}
         teacherName={overviewMeta?.teacher_name ?? teacherObj?.full_name}
         totalPoints={Number(overviewMeta?.total_points ?? examObj?.total_points ?? 0)}
-        attempts={attemptsRaw ?? []}
+        attempts={(attemptsRaw ?? []).map(({id,attempt_number,status,started_at,expires_at,submitted_at})=>({id,attempt_number,status,started_at,expires_at,submitted_at,total_score:null,max_score:null}))}
       />
     );
   }
@@ -125,7 +125,6 @@ export default async function StudentClassAssignmentDetailPage({
   if (
     activeAttempt &&
     assignment.is_timed &&
-    !assignment.allow_late_submission &&
     new Date(activeAttempt.expires_at) <= new Date() &&
     assignment.auto_submit_on_expire
   ) {
@@ -237,6 +236,7 @@ export default async function StudentClassAssignmentDetailPage({
   }
 
   const showScoreOnHistory = canStudentViewScore({
+    ...assignment,
     result_visibility: assignment.result_visibility as ResultVisibilityMode,
     results_released: Boolean(assignment.results_released),
     due_at: assignment.due_at,
@@ -270,7 +270,7 @@ export default async function StudentClassAssignmentDetailPage({
       documentFiles={documentFiles}
       activeAttempt={activeAttempt}
       initialSubmissionFiles={initialSubmissionFiles}
-      pastAttempts={pastAttempts}
+      pastAttempts={showScoreOnHistory?pastAttempts:pastAttempts.map(a=>({...a,total_score:null,max_score:null,teacher_feedback:null}))}
       questions={questions}
       initialAnswers={initialAnswers}
       serverNowIso={new Date().toISOString()}

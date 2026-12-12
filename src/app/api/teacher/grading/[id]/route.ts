@@ -1,3 +1,4 @@
+import { isInteractiveMode } from "@/features/grading/interactive-mode";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUserContext } from "@/lib/auth/session";
@@ -46,7 +47,7 @@ export async function POST(
     const supabase = await createSupabaseServerClient();
     const { data: attempt } = await supabase
       .from("exam_attempts")
-      .select("*, assignment:assignments(id, title, teacher_id, scoring_method)")
+      .select("*, assignment:assignments(id, title, teacher_id, scoring_method, assignment_mode)")
       .eq("id", attemptId)
       .eq("school_id", user.schoolId)
       .maybeSingle();
@@ -66,7 +67,15 @@ export async function POST(
       return NextResponse.json({ error: "Bạn không có quyền chấm bài nộp này" }, { status: 403 });
     }
 
-    const admin = createSupabaseAdminClient();
+    const hasServiceKey = Boolean(
+      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY
+    );
+    const admin = hasServiceKey ? createSupabaseAdminClient() : supabase;
+    if(attempt.exam_version_id && isInteractiveMode((Array.isArray(attempt.assignment)?attempt.assignment[0]:attempt.assignment)?.assignment_mode)){
+      const {data:types,error}=await admin.from("questions").select("question_type").eq("exam_version_id",attempt.exam_version_id);
+      if(error) throw error;
+      if(types.length && types.every(q=>!["essay","file_upload","short_answer"].includes(q.question_type))) return NextResponse.json({error:"Bài trắc nghiệm được chấm tự động."},{status:409});
+    }
     const nowIso = new Date().toISOString();
 
     let autoScore = 0;
@@ -211,36 +220,11 @@ export async function POST(
         scoringMethod
       ) ?? totalScore;
 
-    await admin
-      .from("assignment_student_status")
-      .update({
-        status: "graded",
-        best_score: officialScore,
-        last_activity_at: nowIso,
-      })
-      .eq("assignment_id", attempt.assignment_id)
-      .eq("student_id", attempt.student_id);
-
-    const { data: notif } = await admin
-      .from("notifications")
-      .insert({
-        school_id: user.schoolId,
-        actor_id: user.id,
-        type: "attempt_graded",
-        title: `Đã chấm và trả bài: ${assignmentObj?.title ?? "Bài tập"}`,
-        body: "Giáo viên đã hoàn tất việc xem xét, chấm điểm và trả bài của bạn.",
-        link: `/student/results/${attemptId}`,
-      })
-      .select("id")
-      .single();
-
-    if (notif) {
-      await admin.from("user_notifications").insert({
-        school_id: user.schoolId,
-        notification_id: notif.id,
-        user_id: attempt.student_id,
-      });
-    }
+    await supabase.rpc("teacher_complete_manual_grading", {
+      p_attempt_id: attemptId,
+      p_official_score: officialScore,
+      p_assignment_title: assignmentObj?.title ?? null,
+    });
 
     return NextResponse.json({ attempt: updatedAttempt });
   } catch (err) {
