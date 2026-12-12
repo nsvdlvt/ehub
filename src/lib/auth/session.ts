@@ -13,12 +13,30 @@ export const getCurrentUserContext = cache(
     }
 
     const supabase = await createSupabaseServerClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
+    let userId: string | undefined;
+    let userEmail: string | undefined;
 
-    if (authError || !user) {
+    const { data: claimsData } = await supabase.auth.getClaims();
+    const claims = claimsData?.claims;
+    const expMs = typeof claims?.exp === "number" ? claims.exp * 1000 : 0;
+
+    if (claims?.sub && expMs > Date.now() + 30_000) {
+      userId = claims.sub;
+      userEmail = typeof claims.email === "string" ? claims.email : undefined;
+    } else {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError || !user) {
+        return null;
+      }
+      userId = user.id;
+      userEmail = user.email ?? undefined;
+    }
+
+    if (!userId) {
       return null;
     }
 
@@ -26,12 +44,12 @@ export const getCurrentUserContext = cache(
       supabase
         .from("profiles")
         .select("*")
-        .eq("id", user.id)
+        .eq("id", userId)
         .maybeSingle<Profile>(),
       supabase
         .from("user_roles")
         .select("role")
-        .eq("user_id", user.id)
+        .eq("user_id", userId)
         .eq("is_active", true),
     ]);
 
@@ -48,8 +66,8 @@ export const getCurrentUserContext = cache(
     const roles = (roleRows ?? []).map((row) => row.role as AppRole);
 
     return {
-      id: user.id,
-      email: user.email ?? profile?.email ?? "",
+      id: userId,
+      email: userEmail ?? profile?.email ?? "",
       schoolId: profile?.school_id ?? null,
       school,
       profile: profile ?? null,
